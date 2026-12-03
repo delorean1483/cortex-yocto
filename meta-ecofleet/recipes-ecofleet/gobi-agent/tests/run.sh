@@ -210,6 +210,14 @@ cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
 
 # Unit-name rules and the carrier-EEPROM identity record (identity.c).
 cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
-   -I"$files" "$here/test_identity.c" "$files/identity.c" "$files/bl_crc32.c" \
-   -o "$here/test_identity"
+   -I"$files" -I"$cjson/include" \
+   "$here/test_identity.c" "$files/identity.c" "$files/bl_crc32.c" \
+   -L"$cjson/lib" -lcjson -o "$here/test_identity"
 "$here/test_identity"
+
+# Unit-name resolution, run files, set and clear (identity.c) on a fake root.
+cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
+   -I"$files" -I"$cjson/include" \
+   "$here/test_identity_resolve.c" "$files/identity.c" "$files/bl_crc32.c" \
+   -L"$cjson/lib" -lcjson -o "$here/test_identity_resolve"
+"$here/test_identity_resolve"
