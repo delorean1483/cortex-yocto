@@ -221,3 +221,10 @@ cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
    "$here/test_identity_resolve.c" "$files/identity.c" "$files/bl_crc32.c" \
    -L"$cjson/lib" -lcjson -o "$here/test_identity_resolve"
 "$here/test_identity_resolve"
+
+# The ecofleet-identity tool itself (resolve / set / clear / show, exit codes).
+cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
+   -I"$files" -I"$cjson/include" \
+   "$files/ecofleet-identity.c" "$files/identity.c" "$files/bl_crc32.c" \
+   -L"$cjson/lib" -lcjson -o "$here/ecofleet-identity"
+sh "$here/test_identity_cli.sh" "$here/ecofleet-identity"

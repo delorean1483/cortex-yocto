@@ -1,0 +1,51 @@
+#!/bin/sh
+# ecofleet-name — show or change this board's unit name: the name it reports
+# to the cloud under (MQTT client gobi-apu-<name>, dashboard unit <name>).
+#
+#   ecofleet-name              show the name and where it came from
+#   ecofleet-name set NAME     store NAME on the board, then restart services
+#   ecofleet-name clear        erase the stored name, then restart services
+#
+# NAME: 1-24 characters, A-Z 0-9 and '-', starting with a letter (lowercase
+# is uppercased). The name is stored in the carrier EEPROM where the board has
+# one (EF-MX8MM), with a copy on /data, so OS updates and reflashes keep it.
+# A board with no stored name reports as BOARD-<SoC serial>.
+set -u
+# ecofleet-identity lives in /usr/sbin; append so a caller's PATH wins.
+PATH="$PATH:/usr/sbin:/sbin"
+
+usage() {
+    echo "usage: ecofleet-name [show] | set NAME | clear" >&2
+    exit 1
+}
+
+restart_services() {
+    if ! systemctl restart ecofleet-identity.service ||
+       ! systemctl restart gobi-agent.service gobi-ui.service; then
+        echo "ecofleet-name: the name is stored, but restarting the services failed; reboot to apply it" >&2
+        exit 5
+    fi
+}
+
+case "${1:-show}" in
+show)
+    [ $# -le 1 ] || usage
+    exec ecofleet-identity show
+    ;;
+set)
+    [ $# -eq 2 ] || usage
+    ecofleet-identity set "$2" || exit $?
+    restart_services
+    ecofleet-identity show
+    echo "Note: a new name is a new unit on the dashboard; history under the old name stays there."
+    ;;
+clear)
+    [ $# -eq 1 ] || usage
+    ecofleet-identity clear || exit $?
+    restart_services
+    ecofleet-identity show
+    ;;
+*)
+    usage
+    ;;
+esac
