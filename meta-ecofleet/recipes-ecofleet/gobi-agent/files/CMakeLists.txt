@@ -56,6 +56,7 @@ target_sources(gobi-agent PRIVATE
     cmdfile.c
     led_ctl.c
     apu_silence.c
+    board_info.c
 )
 
 target_include_directories(gobi-agent PRIVATE

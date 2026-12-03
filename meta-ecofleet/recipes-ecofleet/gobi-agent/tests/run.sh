@@ -228,3 +228,21 @@ cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
    "$files/ecofleet-identity.c" "$files/identity.c" "$files/bl_crc32.c" \
    -L"$cjson/lib" -lcjson -o "$here/ecofleet-identity"
 sh "$here/test_identity_cli.sh" "$here/ecofleet-identity"
+
+# The agent's read of /run/ecofleet/identity.json (board_info.c).
+cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
+   -I"$files" -I"$cjson/include" \
+   "$here/test_board_info.c" "$files/board_info.c" \
+   -L"$cjson/lib" -lcjson -o "$here/test_board_info"
+"$here/test_board_info"
+
+# reported.board through the REAL shadow.c: present when identity.json was
+# read, absent otherwise.
+cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
+   -DLOCATION_JSON_SHARED='"/tmp/test_shadow_board_location.json"' \
+   -DLOCATION_JSON_LEGACY='"/tmp/test_shadow_board_location.legacy.json"' \
+   -I"$here/mqstub" -I"$files" -I"$cjson/include" \
+   "$here/test_shadow_board.c" "$files/location.c" "$files/state_path.c" \
+   -L"$cjson/lib" -lcjson -lpthread \
+   -o "$here/test_shadow_board"
+"$here/test_shadow_board"

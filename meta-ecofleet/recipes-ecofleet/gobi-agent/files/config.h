@@ -31,7 +31,10 @@
 #define TLS_KEY_FILE  "/etc/ecofleet/certs/device.key"
 
 /* ── Unit identity ────────────────────────────────────────────────────────── */
-#define UNIT_SERIAL_FILE "/etc/ecofleet/unit-serial"
+/* Written at boot by ecofleet-identity.service from the board's own record
+ * (carrier EEPROM, /data copy, else BOARD-<SoC serial>); see identity.h. */
+#define UNIT_SERIAL_FILE   "/run/ecofleet/unit-serial"
+#define IDENTITY_JSON_FILE "/run/ecofleet/identity.json"
 
 /* ── Modbus ───────────────────────────────────────────────────────────────── */
 #define MODBUS_DEVICE_DEFAULT "/dev/ecofleet-rs485"  /* udev link, see 99-ecofleet-rs485.rules */

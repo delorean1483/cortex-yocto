@@ -39,6 +39,8 @@ SRC_URI = " \
     file://event_log.c \
     file://weather-fetch.c \
     file://identity.h \
+    file://board_info.h \
+    file://board_info.c \
     file://identity.c \
     file://ecofleet-identity.c \
     file://ecofleet-identity.service \
