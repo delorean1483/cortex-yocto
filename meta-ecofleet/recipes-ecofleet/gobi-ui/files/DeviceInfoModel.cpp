@@ -8,7 +8,7 @@
 #include <unistd.h>  /* gethostname */
 
 static constexpr int  NETWORK_POLL_MS   = 5000;
-static constexpr const char *SERIAL_FILE  = "/etc/ecofleet/unit-serial";
+static constexpr const char *SERIAL_FILE  = "/run/ecofleet/unit-serial";  // ecofleet-identity.service
 static constexpr const char *FW_VERSION   = "/etc/ecofleet/firmware-version";
 static constexpr const char *OS_RELEASE   = "/etc/os-release";
 

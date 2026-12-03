@@ -38,6 +38,13 @@ SRC_URI = " \
     file://event_log.h \
     file://event_log.c \
     file://weather-fetch.c \
+    file://identity.h \
+    file://board_info.h \
+    file://board_info.c \
+    file://identity.c \
+    file://ecofleet-identity.c \
+    file://ecofleet-identity.service \
+    file://ecofleet-name \
     file://bl_crc32.c \
     file://bl_crc32.h \
     file://bl_frame.c \
@@ -68,7 +75,6 @@ SRC_URI = " \
     file://AmazonRootCA1.pem \
     file://device.crt \
     file://device.key \
-    file://unit-serial \
 "
 
 S = "${WORKDIR}"
@@ -94,7 +100,8 @@ USERADD_PARAM:${PN} = "-r -s /sbin/nologin -d /var/lib/ecofleet -G dialout ecofl
 
 # ── MQTT_ENDPOINT guard ───────────────────────────────────────────────────────
 # Fail the build if MQTT_ENDPOINT is not set in local.conf / kas yaml, or if
-# the per-unit files still contain placeholder content.
+# the per-unit files still contain placeholder content. Images carry no unit
+# name: each board works its own out at boot (ecofleet-identity.service).
 do_configure:prepend() {
     # MQTT endpoint
     if [ -z "${MQTT_ENDPOINT}" ]; then
@@ -112,12 +119,6 @@ Run scripts/provision-device.sh <UNIT_ID> first."
     if grep -q "REPLACE_ME" "${WORKDIR}/device.key"; then
         bbfatal "device.key is still the placeholder. \
 Run scripts/provision-device.sh <UNIT_ID> first."
-    fi
-
-    # unit-serial placeholder check
-    if grep -q "TRUCK-XXX" "${WORKDIR}/unit-serial"; then
-        bbfatal "unit-serial is still TRUCK-XXX. \
-Copy the real serial into meta-ecofleet/recipes-ecofleet/gobi-agent/files/unit-serial"
     fi
 }
 
@@ -139,8 +140,8 @@ do_install:append() {
     install -m 0644 -o ecofleet -g ecofleet ${WORKDIR}/device.crt          ${D}${sysconfdir}/ecofleet/certs/
     install -m 0600 -o ecofleet -g ecofleet ${WORKDIR}/device.key          ${D}${sysconfdir}/ecofleet/certs/
 
-    # Unit serial
-    install -m 0644 -o ecofleet -g ecofleet ${WORKDIR}/unit-serial         ${D}${sysconfdir}/ecofleet/
+    # No unit serial here: ecofleet-identity.service writes
+    # /run/ecofleet/unit-serial at boot from the board's own record.
 
     # Agent config file
     install -m 0644 -o ecofleet -g ecofleet ${WORKDIR}/gobi-agent.conf     ${D}${sysconfdir}/ecofleet/
@@ -148,6 +149,7 @@ do_install:append() {
     # systemd units
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${WORKDIR}/gobi-agent.service      ${D}${systemd_system_unitdir}/
+    install -m 0644 ${WORKDIR}/ecofleet-identity.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${WORKDIR}/weather-fetch.service   ${D}${systemd_system_unitdir}/
     install -m 0644 ${WORKDIR}/weather-fetch.timer     ${D}${systemd_system_unitdir}/
     # OTA/reboot worker: a root, un-sandboxed .service started by the .path when
@@ -164,6 +166,9 @@ do_install:append() {
     install -m 0755 ${WORKDIR}/gobi-ota-apply          ${D}${sbindir}/gobi-ota-apply
     install -m 0755 ${WORKDIR}/gobi-cold-reboot        ${D}${sbindir}/gobi-cold-reboot
     install -m 0755 ${WORKDIR}/gobi-tz-apply           ${D}${sbindir}/gobi-tz-apply
+    # Unit name: show / set / clear (wraps ecofleet-identity, restarts services)
+    install -d ${D}${bindir}
+    install -m 0755 ${WORKDIR}/ecofleet-name           ${D}${bindir}/ecofleet-name
     install -D -m 0644 ${WORKDIR}/gobi-agent-tmpfiles.conf ${D}${nonarch_libdir}/tmpfiles.d/gobi-agent.conf
     install -D -m 0644 ${WORKDIR}/99-ecofleet-rs485.rules ${D}${nonarch_base_libdir}/udev/rules.d/99-ecofleet-rs485.rules
 }
@@ -171,7 +176,7 @@ do_install:append() {
 # ── systemd integration ───────────────────────────────────────────────────────
 # Enable the agent and the weather timer; weather-fetch.service is oneshot and
 # started by the timer, so it is installed but not enabled on its own.
-SYSTEMD_SERVICE:${PN} = "gobi-agent.service weather-fetch.timer gobi-ota-apply.path gobi-tz-apply.path gobi-tz-apply.service"
+SYSTEMD_SERVICE:${PN} = "ecofleet-identity.service gobi-agent.service weather-fetch.timer gobi-ota-apply.path gobi-tz-apply.path gobi-tz-apply.service"
 SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 
 # ── File permissions QA ───────────────────────────────────────────────────────
@@ -187,6 +192,9 @@ FILES:${PN} += " \
     ${nonarch_base_libdir}/udev/rules.d/99-ecofleet-rs485.rules \
     ${sbindir}/gobi-cold-reboot \
     ${systemd_system_unitdir}/gobi-agent.service \
+    ${systemd_system_unitdir}/ecofleet-identity.service \
+    ${sbindir}/ecofleet-identity \
+    ${bindir}/ecofleet-name \
     ${systemd_system_unitdir}/gobi-ota-apply.service \
     ${systemd_system_unitdir}/gobi-ota-apply.path \
     ${systemd_system_unitdir}/gobi-tz-apply.service \

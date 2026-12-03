@@ -56,6 +56,7 @@ target_sources(gobi-agent PRIVATE
     cmdfile.c
     led_ctl.c
     apu_silence.c
+    board_info.c
 )
 
 target_include_directories(gobi-agent PRIVATE
@@ -127,8 +128,35 @@ target_link_options(weather-fetch PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address>
 )
 
+# ── ecofleet-identity: which name this board reports under ──────────────────
+# Run once at boot by ecofleet-identity.service (resolve) and by people through
+# ecofleet-name (show / set / clear). Logic in identity.c, host-tested in ../tests.
+add_executable(ecofleet-identity)
+target_sources(ecofleet-identity PRIVATE
+    ecofleet-identity.c
+    identity.c
+    bl_crc32.c
+)
+target_include_directories(ecofleet-identity PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CJSON_INCLUDE_DIR}
+)
+target_link_libraries(ecofleet-identity PRIVATE
+    ${CJSON_LIB}
+)
+target_compile_options(ecofleet-identity PRIVATE
+    -Wall -Wextra -Wpedantic
+    -Wformat=2 -Wstrict-prototypes
+    -fstack-protector-strong
+    $<$<CONFIG:Release>:-O2>
+    $<$<CONFIG:Debug>:-g -O0 -fsanitize=address>
+)
+target_link_options(ecofleet-identity PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address>
+)
+
 # ── Install ───────────────────────────────────────────────────────────────────
 include(GNUInstallDirs)
-install(TARGETS gobi-agent weather-fetch
+install(TARGETS gobi-agent weather-fetch ecofleet-identity
     RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR}
 )

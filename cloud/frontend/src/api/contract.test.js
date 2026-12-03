@@ -569,3 +569,31 @@ describe('reportRangeText', () => {
     expect(reportRangeText('-30d', new Date(2026, 9, 20, 12))).toBe('Sep 20 – Oct 20, 2026 · real units only')
   })
 })
+
+import { boardView } from './contract.js'
+
+describe('boardView', () => {
+  it('names the board, its serial and where the unit name lives', () => {
+    expect(boardView({ model: 'EcoFleet EF-MX8MM Cortex Controller', board: 'r1', soc_serial: '092FAA09DAC286A5', name_source: 'eeprom' }))
+      .toBe('EF-MX8MM (r1) · 092FAA09DAC286A5 · name stored on the board')
+    expect(boardView({ model: 'Variscite DART-MX8M-MINI on DT8MCustomBoard 2.x and above', board: 'devkit', soc_serial: '27163209DABC09FF', name_source: 'data' }))
+      .toBe('Variscite DART-MX8M-MINI on DT8MCustomBoard 2.x and above (devkit) · 27163209DABC09FF · name stored on /data')
+  })
+
+  it('says when no name was set (fallback names)', () => {
+    expect(boardView({ soc_serial: 'X', name_source: 'soc-serial' })).toBe('X · no name set')
+    expect(boardView({ model: 'M', name_source: 'mac' })).toBe('M · no name set')
+    expect(boardView({ model: 'M', name_source: 'none' })).toBe('M · no name set')
+  })
+
+  it('leaves out an unknown name source', () => {
+    expect(boardView({ model: 'M', board: 'r2', name_source: 'later-thing' })).toBe('M (r2)')
+  })
+
+  it('is null when the unit does not report a board', () => {
+    expect(boardView(undefined)).toBeNull()
+    expect(boardView(null)).toBeNull()
+    expect(boardView({})).toBeNull()
+    expect(boardView({ board: 'r1', name_source: 'eeprom' })).toBeNull()
+  })
+})
