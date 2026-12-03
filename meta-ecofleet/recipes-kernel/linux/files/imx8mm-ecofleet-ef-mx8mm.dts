@@ -22,6 +22,10 @@
 		 * The name must not end in a digit, or the kernel parses it as a
 		 * numbered alias. */
 		ecofleet-rs485-uart = &uart2;
+		/* Marker for ecofleet-identity: the EEPROM that holds the unit
+		 * name (record in its upper half, 0x100-0x1FF). Must not end in a
+		 * digit, for the same reason. */
+		ecofleet-id-eeprom = &carrier_eeprom;
 	};
 
 	chosen {
@@ -134,8 +138,9 @@
 		reg = <0x6f>;
 	};
 
-	/* BR24G04 4 Kbit carrier EEPROM (blank for now) */
-	eeprom@50 {
+	/* BR24G04 4 Kbit carrier EEPROM. Upper half (0x100-0x1FF): the unit
+	 * name record (ecofleet-identity); lower half left for board data. */
+	carrier_eeprom: eeprom@50 {
 		compatible = "atmel,24c04";
 		reg = <0x50>;
 		pagesize = <16>;
