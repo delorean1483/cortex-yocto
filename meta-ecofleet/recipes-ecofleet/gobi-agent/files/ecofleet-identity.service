@@ -10,6 +10,10 @@ Before=gobi-agent.service gobi-ui.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/ecofleet-identity resolve
+# Retry rather than leave the agent without a name (oneshot restarts need
+# systemd >= 244; the image has 255).
+Restart=on-failure
+RestartSec=5
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=ecofleet-identity

@@ -21,6 +21,7 @@ head -c 512 /dev/zero | tr '\000' '\377' > "$EEPROM"
 printf '092faa09dac286a5\n' > "$ROOT/sys/devices/soc0/serial_number"
 printf 'EcoFleet EF-MX8MM Cortex Controller\000' > "$ROOT/proc/device-tree/model"
 printf 'console=ttymxc0 ecofleet_board=r1 quiet\n' > "$ROOT/proc/cmdline"
+printf '/dev/root / ext4 rw 0 0\n/dev/mmcblk2p4 /data ext4 rw 0 0\n' > "$ROOT/proc/mounts"
 
 # set uppercases its argument and stores it in the chip
 "$BIN" set bench-r1 >/dev/null || fail "set bench-r1 exit $?"
@@ -30,6 +31,7 @@ echo "$out" | grep -qx 'source: eeprom' || fail "show source: $out"
 echo "$out" | grep -qx 'board: r1' || fail "show board: $out"
 echo "$out" | grep -qx 'soc_serial: 092FAA09DAC286A5' || fail "show serial: $out"
 echo "$out" | grep -qx 'board_model: EcoFleet EF-MX8MM Cortex Controller' || fail "show model: $out"
+[ "$(cat "$ROOT/data/identity/unit-name" 2>/dev/null)" = "BENCH-R1" ] || fail "no /data/identity copy after set"
 
 # a name with a space is refused and changes nothing
 cp "$EEPROM" "$ROOT/before"
@@ -52,6 +54,15 @@ out=$("$BIN" resolve) || fail "resolve after clear exit $?"
 head -c 4096 /dev/zero | tr '\000' '\377' > "$EEPROM"
 "$BIN" set BENCH-R1 >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] || fail "set on a 4 KB chip exit $rc, want 3"
+
+# no chip and /data not mounted: nowhere to store, exit 4, says why
+mv "$ROOT/proc/device-tree/aliases/ecofleet-id-eeprom" "$ROOT/alias.off"
+printf '/dev/root / ext4 rw 0 0\n' > "$ROOT/proc/mounts"
+err=$("$BIN" set BENCH-R1 2>&1 >/dev/null); rc=$?
+[ "$rc" = 4 ] || fail "set with nowhere to store exit $rc, want 4"
+echo "$err" | grep -q 'not stored' || fail "set with nowhere to store said: $err"
+mv "$ROOT/alias.off" "$ROOT/proc/device-tree/aliases/ecofleet-id-eeprom"
+printf '/dev/root / ext4 rw 0 0\n/dev/mmcblk2p4 /data ext4 rw 0 0\n' > "$ROOT/proc/mounts"
 
 # usage errors
 "$BIN" set >/dev/null 2>&1; rc=$?

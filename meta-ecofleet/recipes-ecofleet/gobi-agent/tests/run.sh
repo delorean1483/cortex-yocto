@@ -290,3 +290,6 @@ cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
    -L"$cjson/lib" -lcjson -lpthread \
    -o "$here/test_shadow_board"
 "$here/test_shadow_board"
+
+# Boot ordering: the agent wants (not requires) the identity oneshot, which retries.
+sh "$here/test_identity_units.sh"
