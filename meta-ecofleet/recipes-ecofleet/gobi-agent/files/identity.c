@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -96,13 +97,46 @@ void id_paths_init(id_paths_t *p, const char *root)
     if (!root) root = "";
     snprintf(p->alias_file,      sizeof p->alias_file,      "%s/proc/device-tree/aliases/ecofleet-id-eeprom", root);
     snprintf(p->i2c_devices_dir, sizeof p->i2c_devices_dir, "%s/sys/bus/i2c/devices", root);
-    snprintf(p->data_name_file,  sizeof p->data_name_file,  "%s/data/ecofleet/unit-name", root);
+    snprintf(p->data_name_file,  sizeof p->data_name_file,  "%s/data/identity/unit-name", root);
+    snprintf(p->mounts_file,     sizeof p->mounts_file,     "%s/proc/mounts", root);
+    snprintf(p->data_mount,      sizeof p->data_mount,      "/data");
     snprintf(p->soc_serial_file, sizeof p->soc_serial_file, "%s/sys/devices/soc0/serial_number", root);
     snprintf(p->mac_file,        sizeof p->mac_file,        "%s/sys/class/net/wlan0/address", root);
     snprintf(p->model_file,      sizeof p->model_file,      "%s/proc/device-tree/model", root);
     snprintf(p->cmdline_file,    sizeof p->cmdline_file,    "%s/proc/cmdline", root);
     snprintf(p->run_dir,         sizeof p->run_dir,         "%s/run/ecofleet", root);
     p->eeprom_wait_ms = 5000;
+    p->log = stderr;
+}
+
+/* One journal line per skipped source, so "why is this board BOARD-..." can
+ * be answered from `journalctl -u ecofleet-identity`. */
+__attribute__((format(printf, 2, 3)))
+static void id_log(const id_paths_t *p, const char *fmt, ...)
+{
+    if (!p->log) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("identity: ", p->log);
+    vfprintf(p->log, fmt, ap);
+    fputc('\n', p->log);
+    va_end(ap);
+}
+
+/* Is the slot-shared data partition really mounted? If data.mount failed,
+ * /data is a bare directory on the current slot: a copy written there is lost
+ * at the next update, and a stale file there must not be read as the name. */
+static bool data_mounted(const id_paths_t *p)
+{
+    FILE *f = fopen(p->mounts_file, "r");
+    if (!f) return false;
+    char line[512], dev[256], mnt[256];
+    bool found = false;
+    while (!found && fgets(line, sizeof line, f))
+        if (sscanf(line, "%255s %255s", dev, mnt) == 2 && strcmp(mnt, p->data_mount) == 0)
+            found = true;
+    fclose(f);
+    return found;
 }
 
 /* First line of a file (stops at NUL, CR or LF), trailing blanks trimmed.
@@ -140,13 +174,15 @@ static int write_atomic(const char *path, const char *data)
 {
     char tmp[PATH_MAX];
     if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return -1;
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return -1;
+    /* A fresh file, never whatever is already there: O_EXCL refuses an
+     * existing name (a planted symlink included) after the unlink. */
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
     size_t len = strlen(data);
-    bool ok = fwrite(data, 1, len, f) == len;
-    ok = (fflush(f) == 0) && ok;
-    ok = (fsync(fileno(f)) == 0) && ok;
-    ok = (fclose(f) == 0) && ok;
+    bool ok = write(fd, data, len) == (ssize_t)len;
+    ok = (fsync(fd) == 0) && ok;
+    ok = (close(fd) == 0) && ok;
     if (!ok || rename(tmp, path) != 0) {
         unlink(tmp);
         return -1;
@@ -274,25 +310,46 @@ int id_resolve(const id_paths_t *p, id_result_t *r)
     memset(r, 0, sizeof *r);
     read_board(p, r);
 
-    char path[PATH_MAX];
+    bool mounted = data_mounted(p);
+    if (!mounted)
+        id_log(p, "%s is not mounted; ignoring the name copy under it", p->data_mount);
+
+    char path[PATH_MAX], alias[256];
     uint8_t half[ID_REC_SIZE];
     char name[ID_NAME_MAX + 1];
-    if (id_find_eeprom(p, path, sizeof path) == 0 &&
-        eeprom_read_half(path, half) == 0 &&
-        id_rec_decode(half, sizeof half, name, sizeof name) == 0) {
-        snprintf(r->name, sizeof r->name, "%s", name);
-        snprintf(r->source, sizeof r->source, "eeprom");
-        char copy[64];
-        if (read_line(p->data_name_file, copy, sizeof copy) != 0 || strcmp(copy, name) != 0)
-            (void)write_data_copy(p, name);
-        return 0;
+    if (id_find_eeprom(p, path, sizeof path) == 0) {
+        if (eeprom_read_half(path, half) != 0) {
+            id_log(p, "cannot read %s; ignoring the EEPROM", path);
+        } else if (id_rec_decode(half, sizeof half, name, sizeof name) == 0) {
+            snprintf(r->name, sizeof r->name, "%s", name);
+            snprintf(r->source, sizeof r->source, "eeprom");
+            char copy[64];
+            if (mounted &&
+                (read_line(p->data_name_file, copy, sizeof copy) != 0 || strcmp(copy, name) != 0) &&
+                write_data_copy(p, name) != 0)
+                id_log(p, "cannot refresh %s", p->data_name_file);
+            return 0;
+        } else {
+            bool blank = true;
+            for (size_t i = 0; i < sizeof half; i++)
+                if (half[i] != 0xFF) { blank = false; break; }
+            if (blank)
+                id_log(p, "no name record in the EEPROM (%s)", path);
+            else
+                id_log(p, "the EEPROM name record is damaged or invalid; ignored (%s)", path);
+        }
+    } else if (read_line(p->alias_file, alias, sizeof alias) == 0 && alias[0] == '/') {
+        id_log(p, "EEPROM %s not bound after %d ms; ignoring it", alias, p->eeprom_wait_ms);
     }
 
     char data[64];
-    if (read_line(p->data_name_file, data, sizeof data) == 0 && id_name_valid(data)) {
-        snprintf(r->name, sizeof r->name, "%s", data);
-        snprintf(r->source, sizeof r->source, "data");
-        return 0;
+    if (mounted && read_line(p->data_name_file, data, sizeof data) == 0) {
+        if (id_name_valid(data)) {
+            snprintf(r->name, sizeof r->name, "%s", data);
+            snprintf(r->source, sizeof r->source, "data");
+            return 0;
+        }
+        id_log(p, "%s holds an invalid name; ignored", p->data_name_file);
     }
 
     if (board_name(r, r->soc_serial, "soc-serial"))
@@ -349,15 +406,42 @@ int id_set(const id_paths_t *p, const char *name)
     char path[PATH_MAX];
     bool chip = id_find_eeprom(p, path, sizeof path) == 0;
     if (chip && file_size(path) != ID_EEPROM_SIZE) return -2;
+    bool mounted = data_mounted(p);
+    if (!chip && !mounted) {
+        id_log(p, "no EEPROM and %s is not mounted; nowhere to store the name", p->data_mount);
+        return -4;
+    }
+    if (!mounted)
+        id_log(p, "%s is not mounted; storing the name in the EEPROM only", p->data_mount);
 
-    /* /data first: a torn chip write still leaves this copy */
-    int data_rc = write_data_copy(p, name);
+    /* /data first, so a power cut during the chip write still leaves the new
+     * name there. Keep the old copy: a write that REPORTS failure puts it back,
+     * so "failed" means nothing changed. */
+    char old[64];
+    bool had_old = false;
+    int data_rc = -1;
+    if (mounted) {
+        had_old = read_line(p->data_name_file, old, sizeof old) == 0;
+        data_rc = write_data_copy(p, name);
+    }
     if (!chip)
         return data_rc == 0 ? 0 : -3;
 
     uint8_t half[ID_REC_SIZE];
     id_rec_encode(name, half);
-    return eeprom_write_half(path, half) == 0 ? 0 : -3;
+    if (eeprom_write_half(path, half) == 0)
+        return 0;
+    id_log(p, "writing or verifying the EEPROM record failed (%s)", path);
+    if (data_rc == 0) {
+        if (had_old) {
+            char line[sizeof old + 1];
+            snprintf(line, sizeof line, "%s\n", old);
+            (void)write_atomic(p->data_name_file, line);
+        } else {
+            unlink(p->data_name_file);
+        }
+    }
+    return -3;
 }
 
 int id_clear(const id_paths_t *p)
@@ -373,7 +457,9 @@ int id_clear(const id_paths_t *p)
             if (eeprom_write_half(path, half) != 0) rc = -3;
         }
     }
-    if (unlink(p->data_name_file) != 0 && errno != ENOENT && rc == 0)
+    if (!data_mounted(p))
+        id_log(p, "%s is not mounted; leaving the name copy under it alone", p->data_mount);
+    else if (unlink(p->data_name_file) != 0 && errno != ENOENT && rc == 0)
         rc = -3;
     return rc;
 }

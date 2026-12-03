@@ -3,7 +3,7 @@
  *   ecofleet-identity resolve     boot (ecofleet-identity.service): write
  *                                 /run/ecofleet/unit-serial + identity.json
  *   ecofleet-identity show        name, where it came from, board, serial
- *   ecofleet-identity set NAME    store NAME on the board (chip + /data copy)
+ *   ecofleet-identity set NAME    store NAME on the board (chip + /data/identity copy)
  *   ecofleet-identity clear       erase the stored name
  *
  * Exit codes: 0 ok, 1 usage, 2 invalid name, 3 EEPROM size refused,
@@ -105,8 +105,11 @@ int main(int argc, char **argv)
         case -2:
             fprintf(stderr, "ecofleet-identity: the board's EEPROM is not the expected 512-byte part; not writing it\n");
             return 3;
+        case -4:
+            fprintf(stderr, "ecofleet-identity: this board has no EEPROM and /data is not mounted; name not stored\n");
+            return 4;
         default:
-            fprintf(stderr, "ecofleet-identity: writing or verifying the name failed\n");
+            fprintf(stderr, "ecofleet-identity: writing or verifying the name failed; nothing changed\n");
             return 4;
         }
     }

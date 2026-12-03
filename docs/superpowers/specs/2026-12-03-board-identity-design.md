@@ -72,8 +72,8 @@ Resolution order, first valid name wins:
 1. A valid identity record in the carrier EEPROM.
    - Find the EEPROM through a device-tree alias, e.g. `ecofleet-id-eeprom`, added to the R1 DTS the same way `ecofleet-rs485-uart` is. Never hard-code the bus number.
    - When the alias exists, wait a few seconds for its sysfs `eeprom` file to appear (driver bind) before giving up on it.
-   - When the record is valid and `/data/ecofleet/unit-name` differs, rewrite the `/data` copy to match. That writes `/data`, never the chip.
-2. `/data/ecofleet/unit-name`, if present and valid.
+   - When the record is valid and `/data/identity/unit-name` differs, rewrite the `/data` copy to match. That writes `/data`, never the chip.
+2. `/data/identity/unit-name`, if present and valid.
 3. `BOARD-<soc serial>`. If the SoC serial is unreadable, use `BOARD-<wlan0 MAC without colons, uppercase>`.
 
 Name rules: 1–24 characters, `A-Z 0-9 -`, starting with a letter. A stored value that breaks the rules is ignored with a log line and the next source is tried.
@@ -86,8 +86,8 @@ A shell tool in `/usr/bin`:
 - `ecofleet-name set NAME`: validates NAME, then:
   - If the board has the EEPROM: writes the record, then reads it back and compares.
     - Refuse when the `eeprom` file is not exactly 512 bytes, so an unconfirmed part is never written.
-    - Also write `/data/ecofleet/unit-name` as a backup copy (my call). The chip wins when both exist. The copy keeps the name when the board boots a slot without the R1 DTB, for example a main release before #99 is merged.
-  - Otherwise: writes `/data/ecofleet/unit-name`.
+    - Also write `/data/identity/unit-name` as a backup copy (my call). The chip wins when both exist. The copy keeps the name when the board boots a slot without the R1 DTB, for example a main release before #99 is merged.
+  - Otherwise: writes `/data/identity/unit-name`.
   - Then restarts `ecofleet-identity`, `gobi-agent` and `gobi-ui`.
 - `ecofleet-name clear`: erases the stored name and restarts the same services, so the board falls back to its SoC-serial name.
   - It sets the EEPROM record to 0xFF and also removes the `/data` file.
@@ -112,8 +112,8 @@ Write through the at24 sysfs `eeprom` file; the kernel handles pages.
 ### Keeping existing names across the update that introduces this (migration)
 
 The new image ships no `/etc/ecofleet/unit-serial`. `scripts/post-install.sh`, running on the old system, does this:
-- If `/data/ecofleet/unit-name` does not exist, and the running system has `/etc/ecofleet/unit-serial` with a valid name **other than `TRUCK-001`**, copy that name to `/data/ecofleet/unit-name`. This keeps BENCH-R1.
-- **`TRUCK-001` is never carried over** (my call). Every image ever built says TRUCK-001, so carrying it over would lock the duplicate in on any old board that updates. Instead, the dev kit gets `/data/ecofleet/unit-name` = TRUCK-001 written by hand, one SSH command, before it takes this update (see Rollout).
+- If `/data/identity/unit-name` does not exist, and the running system has `/etc/ecofleet/unit-serial` with a valid name **other than `TRUCK-001`**, copy that name to `/data/identity/unit-name`. This keeps BENCH-R1.
+- **`TRUCK-001` is never carried over** (my call). Every image ever built says TRUCK-001, so carrying it over would lock the duplicate in on any old board that updates. Instead, the dev kit gets `/data/identity/unit-name` = TRUCK-001 written by hand, one SSH command, before it takes this update (see Rollout).
 - If an EEPROM record exists, skip this; the chip wins anyway.
 
 This runs only on update. Any other board still on an old image comes up as `BOARD-<soc serial>` after updating; name it with `ecofleet-name set`. A full reflash starts clean the same way.
@@ -152,7 +152,7 @@ This runs only on update. Any other board still on an old image comes up as `BOA
 ## Rollout
 
 1. Build into the bench branch for the R1 and verify there.
-2. On the dev kit, write `/data/ecofleet/unit-name` = TRUCK-001 by hand, then update it and check it is still TRUCK-001.
+2. On the dev kit, write `/data/identity/unit-name` = TRUCK-001 by hand, then update it and check it is still TRUCK-001.
 3. Ship in the next release with the dashboard row.
 4. Until this lands, **do not push an update to BENCH-R1 from the dashboard**: it would come back as TRUCK-001.
 5. Until #99 is merged, do not push a main release to the R1 at all. It would boot with the dev-kit DTB and lose RS-485. Its name would survive through the `/data` copy.
@@ -171,3 +171,13 @@ Is R2's carrier EEPROM the same BR24G04 at 0x50/0x51, with write-protect not hel
 - How the CRC is computed in shell: busybox has no `crc32`. A tiny C helper or a `gzip`-trailer trick are both fine.
 - Log wording.
 - How the "Board" row looks, within the existing row style.
+
+## Changes after the code review (2026-12-03)
+
+A fresh whole-branch review before the first bench build led to these changes:
+
+- **The `/data` copy lives in `/data/identity/unit-name`**, a root-owned directory, not `/data/ecofleet/` (owned by the sandboxed agent's user, which could otherwise plant a symlink that root writes through, or rename its own unit). Temp files are created `O_EXCL|O_NOFOLLOW`.
+- **The copy is used only while `/data` is mounted** (checked in `/proc/mounts`). If `data.mount` failed, `/data` is a directory on the current slot: a copy there would be lost at the next update, and a stale one must not be read as the name. `ecofleet-name set` on a board with no EEPROM and no mounted `/data` refuses (exit 4); post-install does not carry a name then.
+- **A `set` that reports failure changes nothing**: if the chip write or read-back fails, the previous `/data` copy is put back. (The `/data`-first order still protects against a power cut during the chip write.)
+- **Every skipped source is logged** (`journalctl -u ecofleet-identity`): chip not bound, unreadable, blank or damaged record, invalid copy, unmounted `/data`.
+- **The agent only `Wants=` the identity service**, which retries on failure (`Restart=on-failure`), so a failed resolve cannot leave the agent down until a reboot.

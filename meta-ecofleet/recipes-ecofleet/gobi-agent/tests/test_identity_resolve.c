@@ -25,6 +25,18 @@ static int fails;
 
 static char root[256];
 static char path_buf[512];
+static FILE *logf;                 /* what identity.c reported, per fixture */
+static char log_buf[4096];
+
+/* everything identity.c logged since the last fixture() */
+static const char *logged(void)
+{
+    fflush(logf);
+    rewind(logf);
+    size_t n = fread(log_buf, 1, sizeof log_buf - 1, logf);
+    log_buf[n] = '\0';
+    return log_buf;
+}
 
 static const char *at(const char *rel)
 {
@@ -125,9 +137,20 @@ static void fixture(id_paths_t *p)
     puts_rel("sys/devices/soc0/serial_number", "092faa09dac286a5\n");
     put("proc/device-tree/model", "EcoFleet EF-MX8MM Cortex Controller", sizeof "EcoFleet EF-MX8MM Cortex Controller");
     puts_rel("proc/cmdline", "console=ttymxc0 root=/dev/mmcblk2p3 ecofleet_board=r1 quiet\n");
+    puts_rel("proc/mounts", "/dev/root / ext4 rw,relatime 0 0\n"
+                            "/dev/mmcblk2p4 /data ext4 rw,nosuid,nodev,noexec,noatime 0 0\n");
 
     id_paths_init(p, root);
     p->eeprom_wait_ms = 200;
+    if (logf) fclose(logf);
+    logf = tmpfile();
+    p->log = logf;
+}
+
+/* /data is a bare directory on the slot (data.mount failed) */
+static void data_unmounted(void)
+{
+    puts_rel("proc/mounts", "/dev/root / ext4 rw,relatime 0 0\n");
 }
 
 static void eeprom_read(uint8_t *buf)
@@ -158,7 +181,10 @@ static void test_paths_init(void)
     id_paths_init(&p, "");
     CHECK(strcmp(p.alias_file, "/proc/device-tree/aliases/ecofleet-id-eeprom") == 0);
     CHECK(strcmp(p.i2c_devices_dir, "/sys/bus/i2c/devices") == 0);
-    CHECK(strcmp(p.data_name_file, "/data/ecofleet/unit-name") == 0);
+    CHECK(strcmp(p.data_name_file, "/data/identity/unit-name") == 0);   /* root-owned dir */
+    CHECK(strcmp(p.mounts_file, "/proc/mounts") == 0);
+    CHECK(strcmp(p.data_mount, "/data") == 0);
+    CHECK(p.log == stderr);
     CHECK(strcmp(p.soc_serial_file, "/sys/devices/soc0/serial_number") == 0);
     CHECK(strcmp(p.mac_file, "/sys/class/net/wlan0/address") == 0);
     CHECK(strcmp(p.model_file, "/proc/device-tree/model") == 0);
@@ -178,7 +204,7 @@ static void fresh_board_uses_soc_serial(void)
     CHECK(strcmp(r.name, "BOARD-092FAA09DAC286A5") == 0 && strcmp(r.source, "soc-serial") == 0);
     CHECK(strcmp(r.board, "r1") == 0 && strcmp(r.board_model, "EcoFleet EF-MX8MM Cortex Controller") == 0);
     CHECK(strcmp(r.soc_serial, "092FAA09DAC286A5") == 0);
-    CHECK(!exists("data/ecofleet/unit-name"));      /* nothing written for a fallback name */
+    CHECK(!exists("data/identity/unit-name"));      /* nothing written for a fallback name */
 }
 
 static void set_writes_data_then_eeprom(void)
@@ -193,7 +219,7 @@ static void set_writes_data_then_eeprom(void)
     CHECK(id_rec_decode(img + ID_REC_OFFSET, ID_REC_SIZE, name, sizeof name) == 0 &&
           strcmp(name, "BENCH-R1") == 0);
     char buf[64];
-    CHECK(slurp("data/ecofleet/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
     CHECK(id_resolve(&p, &r) == 0);
     CHECK(strcmp(r.name, "BENCH-R1") == 0 && strcmp(r.source, "eeprom") == 0);
 }
@@ -203,13 +229,13 @@ static void eeprom_wins_and_refreshes_data(void)
     id_paths_t p; id_result_t r;
     fixture(&p);
     eeprom_put_record("BENCH-R1");
-    puts_rel("data/ecofleet/unit-name", "OLD-NAME\n");
+    puts_rel("data/identity/unit-name", "OLD-NAME\n");
     uint8_t before[ID_EEPROM_SIZE], after[ID_EEPROM_SIZE];
     eeprom_read(before);
     CHECK(id_resolve(&p, &r) == 0);
     CHECK(strcmp(r.name, "BENCH-R1") == 0 && strcmp(r.source, "eeprom") == 0);
     char buf[64];
-    CHECK(slurp("data/ecofleet/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
     eeprom_read(after);
     CHECK(memcmp(before, after, sizeof before) == 0);   /* resolve never writes the chip */
 
@@ -217,7 +243,7 @@ static void eeprom_wins_and_refreshes_data(void)
     fixture(&p);
     eeprom_put_record("BENCH-R1");
     CHECK(id_resolve(&p, &r) == 0);
-    CHECK(slurp("data/ecofleet/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
 }
 
 static void bad_crc_keeps_data_copy(void)
@@ -229,11 +255,11 @@ static void bad_crc_keeps_data_copy(void)
     id_rec_encode("BENCH-R1", img + ID_REC_OFFSET);
     img[ID_REC_OFFSET + 7] ^= 1;                    /* torn write: name byte flipped */
     put(EEPROM_REL, img, sizeof img);
-    puts_rel("data/ecofleet/unit-name", "BENCH-R1\n");
+    puts_rel("data/identity/unit-name", "BENCH-R1\n");
     CHECK(id_resolve(&p, &r) == 0);
     CHECK(strcmp(r.name, "BENCH-R1") == 0 && strcmp(r.source, "data") == 0);
     char buf[64];
-    CHECK(slurp("data/ecofleet/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
 }
 
 static void alias_without_device_uses_data(void)
@@ -241,7 +267,7 @@ static void alias_without_device_uses_data(void)
     id_paths_t p; id_result_t r;
     fixture(&p);
     rm_rf(at("sys/bus/i2c/devices/2-0050"));
-    puts_rel("data/ecofleet/unit-name", "BENCH-R1\n");
+    puts_rel("data/identity/unit-name", "BENCH-R1\n");
     char path[512];
     CHECK(id_find_eeprom(&p, path, sizeof path) == -1);
     CHECK(id_resolve(&p, &r) == 0);
@@ -256,7 +282,7 @@ static void no_alias_devkit(void)
     puts_rel("proc/cmdline", "console=ttymxc0 root=/dev/mmcblk2p2 rootwait rw\n");
     put("proc/device-tree/model", "Variscite DART-MX8M-MINI on DT8MCustomBoard 2.x and above",
         sizeof "Variscite DART-MX8M-MINI on DT8MCustomBoard 2.x and above");
-    puts_rel("data/ecofleet/unit-name", "TRUCK-001\r\n");
+    puts_rel("data/identity/unit-name", "TRUCK-001\r\n");
     char path[512];
     CHECK(id_find_eeprom(&p, path, sizeof path) == -1);
     CHECK(id_resolve(&p, &r) == 0);
@@ -265,14 +291,14 @@ static void no_alias_devkit(void)
     /* without the chip, set writes /data only */
     CHECK(id_set(&p, "TRUCK-002") == 0);
     char buf[64];
-    CHECK(slurp("data/ecofleet/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "TRUCK-002\n") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "TRUCK-002\n") == 0);
 }
 
 static void invalid_data_name_ignored(void)
 {
     id_paths_t p; id_result_t r;
     fixture(&p);
-    puts_rel("data/ecofleet/unit-name", "truck 1\n");
+    puts_rel("data/identity/unit-name", "truck 1\n");
     CHECK(id_resolve(&p, &r) == 0);
     CHECK(strcmp(r.source, "soc-serial") == 0);
 }
@@ -307,7 +333,7 @@ static void eeprom_wrong_size_refused(void)
     CHECK(id_set(&p, "BENCH-R1") == -2);
     char buf[4097];
     CHECK(slurp(EEPROM_REL, buf, sizeof buf) == 4096 && all_ff((uint8_t *)buf, 4096));
-    CHECK(!exists("data/ecofleet/unit-name"));      /* refused means nothing changed */
+    CHECK(!exists("data/identity/unit-name"));      /* refused means nothing changed */
 }
 
 static void set_invalid_name(void)
@@ -319,7 +345,7 @@ static void set_invalid_name(void)
     uint8_t img[ID_EEPROM_SIZE];
     eeprom_read(img);
     CHECK(all_ff(img, sizeof img));
-    CHECK(!exists("data/ecofleet/unit-name"));
+    CHECK(!exists("data/identity/unit-name"));
 }
 
 static void clear_erases_record_and_data(void)
@@ -335,7 +361,7 @@ static void clear_erases_record_and_data(void)
     eeprom_read(img);
     CHECK(img[0] == 0x12 && img[0xFF] == 0x34);    /* lower half untouched */
     CHECK(all_ff(img + ID_REC_OFFSET, ID_REC_SIZE));
-    CHECK(!exists("data/ecofleet/unit-name"));
+    CHECK(!exists("data/identity/unit-name"));
     CHECK(id_resolve(&p, &r) == 0);
     CHECK(strcmp(r.source, "soc-serial") == 0);
 }
@@ -385,6 +411,120 @@ static void data_dir_unwritable_still_resolves(void)
     CHECK(slurp("run/ecofleet/unit-serial", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
 }
 
+/* Review: every skipped source leaves a line in the journal. */
+static void logs_skipped_sources(void)
+{
+    id_paths_t p; id_result_t r;
+
+    fixture(&p);                                    /* blank chip: a fresh board */
+    CHECK(id_resolve(&p, &r) == 0 && strcmp(r.source, "soc-serial") == 0);
+    CHECK(strstr(logged(), "no name record") != NULL);
+
+    fixture(&p);                                    /* torn record */
+    uint8_t img[ID_EEPROM_SIZE];
+    memset(img, 0xFF, sizeof img);
+    id_rec_encode("BENCH-R1", img + ID_REC_OFFSET);
+    img[ID_REC_OFFSET + 7] ^= 1;
+    put(EEPROM_REL, img, sizeof img);
+    CHECK(id_resolve(&p, &r) == 0);
+    CHECK(strstr(logged(), "damaged") != NULL);
+
+    fixture(&p);                                    /* hand-typed lowercase copy */
+    puts_rel("data/identity/unit-name", "truck-001\n");
+    CHECK(id_resolve(&p, &r) == 0 && strcmp(r.source, "soc-serial") == 0);
+    CHECK(strstr(logged(), "invalid name") != NULL);
+
+    fixture(&p);                                    /* alias, chip never binds */
+    rm_rf(at("sys/bus/i2c/devices/2-0050"));
+    puts_rel("data/identity/unit-name", "BENCH-R1\n");
+    CHECK(id_resolve(&p, &r) == 0 && strcmp(r.source, "data") == 0);
+    CHECK(strstr(logged(), "not bound") != NULL);
+
+    fixture(&p);                                    /* a good chip record: quiet */
+    eeprom_put_record("BENCH-R1");
+    CHECK(id_resolve(&p, &r) == 0 && strcmp(r.source, "eeprom") == 0);
+    CHECK(logged()[0] == '\0');
+}
+
+/* Review: a set that reports failure changes nothing, /data copy included. */
+static void set_chip_write_fails_keeps_old_copy(void)
+{
+    if (geteuid() == 0) { printf("skip set_chip_write_fails_keeps_old_copy (root ignores file modes)\n"); return; }
+    id_paths_t p;
+    fixture(&p);
+    puts_rel("data/identity/unit-name", "OLD-NAME\n");
+    chmod(at(EEPROM_REL), 0444);                    /* the chip refuses the write */
+    CHECK(id_set(&p, "NEW-NAME") == -3);
+    char buf[64];
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "OLD-NAME\n") == 0);
+    uint8_t img[ID_EEPROM_SIZE];
+    eeprom_read(img);
+    CHECK(all_ff(img, sizeof img));
+
+    fixture(&p);                                    /* no copy before: none after */
+    chmod(at(EEPROM_REL), 0444);
+    CHECK(id_set(&p, "NEW-NAME") == -3);
+    CHECK(!exists("data/identity/unit-name"));
+    CHECK(!exists("data/identity/unit-name.tmp"));
+}
+
+/* Review: /data not mounted means the copy is neither trusted nor written. */
+static void data_not_mounted(void)
+{
+    id_paths_t p; id_result_t r;
+    char buf[64];
+
+    fixture(&p);                                    /* stale file under the mount point */
+    data_unmounted();
+    puts_rel("data/identity/unit-name", "STALE\n");
+    CHECK(id_resolve(&p, &r) == 0 && strcmp(r.source, "soc-serial") == 0);
+    CHECK(strstr(logged(), "not mounted") != NULL);
+
+    fixture(&p);                                    /* chip record: used, stale file not "refreshed" */
+    data_unmounted();
+    eeprom_put_record("BENCH-R1");
+    puts_rel("data/identity/unit-name", "STALE\n");
+    CHECK(id_resolve(&p, &r) == 0 && strcmp(r.name, "BENCH-R1") == 0 && strcmp(r.source, "eeprom") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "STALE\n") == 0);
+
+    fixture(&p);                                    /* set with the chip: chip only */
+    data_unmounted();
+    CHECK(id_set(&p, "BENCH-R1") == 0);
+    uint8_t img[ID_EEPROM_SIZE];
+    char name[ID_NAME_MAX + 1];
+    eeprom_read(img);
+    CHECK(id_rec_decode(img + ID_REC_OFFSET, ID_REC_SIZE, name, sizeof name) == 0 && strcmp(name, "BENCH-R1") == 0);
+    CHECK(!exists("data/identity/unit-name"));
+
+    fixture(&p);                                    /* set without the chip: nowhere to store */
+    data_unmounted();
+    unlink(at("proc/device-tree/aliases/ecofleet-id-eeprom"));
+    CHECK(id_set(&p, "BENCH-R1") == -4);
+    CHECK(!exists("data/identity/unit-name"));
+
+    fixture(&p);                                    /* clear leaves an unmounted /data alone */
+    data_unmounted();
+    puts_rel("data/identity/unit-name", "STALE\n");
+    CHECK(id_clear(&p) == 0);
+    CHECK(exists("data/identity/unit-name"));
+}
+
+/* Review: root never writes through a planted temp-file symlink. */
+static void set_does_not_follow_tmp_symlink(void)
+{
+    id_paths_t p;
+    fixture(&p);
+    puts_rel("victim", "victim\n");
+    mkdir_p(at("data/identity"));
+    char victim[512];
+    snprintf(victim, sizeof victim, "%s/victim", root);
+    CHECK(symlink(victim, at("data/identity/unit-name.tmp")) == 0);
+    CHECK(id_set(&p, "BENCH-R1") == 0);
+    char buf[64];
+    CHECK(slurp("victim", buf, sizeof buf) > 0 && strcmp(buf, "victim\n") == 0);
+    CHECK(slurp("data/identity/unit-name", buf, sizeof buf) > 0 && strcmp(buf, "BENCH-R1\n") == 0);
+}
+
 int main(void)
 {
     test_paths_init();
@@ -402,7 +542,12 @@ int main(void)
     clear_erases_record_and_data();
     write_run_files();
     data_dir_unwritable_still_resolves();
+    logs_skipped_sources();
+    set_chip_write_fails_keeps_old_copy();
+    data_not_mounted();
+    set_does_not_follow_tmp_symlink();
     if (root[0]) rm_rf(root);
+    if (logf) fclose(logf);
     printf(fails ? "test_identity_resolve FAILED (%d)\n" : "test_identity_resolve ok\n", fails);
     return fails ? 1 : 0;
 }
