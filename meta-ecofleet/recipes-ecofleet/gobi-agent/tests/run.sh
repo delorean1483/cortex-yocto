@@ -207,3 +207,9 @@ cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
    "$here/test_led_ctl.c" "$files/led_ctl.c" \
    -L"$cjson/lib" -lcjson -o "$here/test_led_ctl"
 "$here/test_led_ctl"
+
+# Unit-name rules and the carrier-EEPROM identity record (identity.c).
+cc -std=c11 -Wall -Wextra -Wpedantic -g -fsanitize=address,undefined \
+   -I"$files" "$here/test_identity.c" "$files/identity.c" "$files/bl_crc32.c" \
+   -o "$here/test_identity"
+"$here/test_identity"
