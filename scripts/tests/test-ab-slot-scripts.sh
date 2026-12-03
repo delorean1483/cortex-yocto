@@ -86,4 +86,42 @@ layout old
 check "old layout, slot a: refuse to write data partition" "$(replay a 1)" "none a 1"
 check "old layout, slot b: refuse to write the running root (old p2)" "$(replay b 2)" "none b 1"
 
+# Unit name carried to /data by post-install (images from this release carry
+# none; the board keeps its own, see ecofleet-identity). TRUCK-001 was baked
+# into every older image, so it names no particular board and is never carried.
+# carry <etc unit-serial ("-" = missing)> <existing /data unit-name ("-" = none)> [phase]
+# echoes "<resulting /data unit-name or none> <post-install rc>"; the full
+# swupdate sequence is replayed (phase "preinst" stops after the preinst run).
+carry() {
+    D="$TMP/carry"; rm -rf "$D"; mkdir -p "$D/etc"
+    ECOFLEET_DATA_DIR="$D/data/ecofleet"; ECOFLEET_ETC_SERIAL="$D/etc/unit-serial"
+    export ECOFLEET_DATA_DIR ECOFLEET_ETC_SERIAL
+    [ "$1" = - ] || printf '%b' "$1" > "$ECOFLEET_ETC_SERIAL"
+    if [ "$2" != - ]; then mkdir -p "$ECOFLEET_DATA_DIR"; printf '%s\n' "$2" > "$ECOFLEET_DATA_DIR/unit-name"; fi
+    [ -n "${CARRY_DATA_DIR:-}" ] && ECOFLEET_DATA_DIR=$CARRY_DATA_DIR
+    printf a > "$STATE"; : > "$LNLOG"; rm -f /tmp/next-slot
+    echo "console=ttymxc0,115200 root=/dev/mmcblk2p2 rootwait rw quiet" > "$TMP/cmdline"
+    rc=0
+    sh "$SCRIPTS_DIR/pre-install.sh"  preinst  >/dev/null 2>&1
+    sh "$SCRIPTS_DIR/post-install.sh" preinst  >/dev/null 2>&1 || rc=$?
+    if [ "${3:-postinst}" = postinst ]; then
+        sh "$SCRIPTS_DIR/pre-install.sh"  postinst >/dev/null 2>&1
+        sh "$SCRIPTS_DIR/post-install.sh" postinst >/dev/null 2>&1 || rc=$?
+    fi
+    if [ -f "$ECOFLEET_DATA_DIR/unit-name" ]; then got=$(cat "$ECOFLEET_DATA_DIR/unit-name"); else got=none; fi
+    unset ECOFLEET_DATA_DIR ECOFLEET_ETC_SERIAL
+    printf '%s %s' "$got" "$rc"
+}
+layout new
+check "name: BENCH-R1 in the image, none on /data -> carried"    "$(carry 'BENCH-R1\n' -)"        "BENCH-R1 0"
+check "name: CRLF line ending stripped"                          "$(carry 'BENCH-R1\r\n' -)"     "BENCH-R1 0"
+check "name: TRUCK-001 (the old baked-in name) is never carried" "$(carry 'TRUCK-001\n' -)"       "none 0"
+check "name: /data already has a name -> kept"                   "$(carry 'BENCH-R1\n' OTHER)"    "OTHER 0"
+check "name: invalid name in the image -> not carried"           "$(carry 'bad name\n' -)"        "none 0"
+check "name: no unit-serial in the image -> nothing, install ok" "$(carry - -)"                   "none 0"
+check "name: preinst phase alone -> nothing written"             "$(carry 'BENCH-R1\n' - preinst)" "none 0"
+: > "$TMP/not-a-dir"
+check "name: /data not writable -> install still ok" \
+      "$(CARRY_DATA_DIR="$TMP/not-a-dir/ecofleet" carry 'BENCH-R1\n' -)" "none 0"
+
 if [ "$fail" = 0 ]; then echo "PASS"; exit 0; else echo "FAILED"; exit 1; fi
