@@ -11,6 +11,7 @@
 
 #include "config.h"
 #include "shadow.h"
+#include "board_info.h"
 #include "reboot_guard.h"
 #include "cmdfile.h"
 #include "led_ctl.h"
@@ -174,6 +175,7 @@ static volatile long long g_cloud_last_ack_ms = 0;
 static event_log_t g_events;
 static const char *g_events_path = EVENT_LOG_PATH;
 static char     g_unit_serial[64] = {0};
+static board_info_t g_board;   /* reported.board, read once at start */
 static char     g_modbus_device[64] = MODBUS_DEVICE_DEFAULT;
 static modbus_t *g_modbus = NULL;
 static sqlite3  *g_db = NULL;
@@ -204,10 +206,13 @@ static int read_unit_serial(char *buf, size_t len)
         return -1;
     }
     fclose(f);
-    /* Strip trailing newline */
+    /* Strip the newline and any trailing blanks */
     buf[strcspn(buf, "\r\n")] = '\0';
-    if (strcmp(buf, "TRUCK-XXX") == 0) {
-        syslog(LOG_ERR, "unit-serial is still placeholder TRUCK-XXX — refusing to start");
+    size_t n = strlen(buf);
+    while (n && (buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+        buf[--n] = '\0';
+    if (n == 0) {
+        syslog(LOG_ERR, "%s is empty", UNIT_SERIAL_FILE);
         return -1;
     }
     return 0;
@@ -1522,6 +1527,11 @@ int main(void)
     if (read_unit_serial(g_unit_serial, sizeof(g_unit_serial)) != 0)
         return EXIT_FAILURE;
     syslog(LOG_INFO, "Unit: %s", g_unit_serial);
+    if (board_info_load(IDENTITY_JSON_FILE, &g_board) == 0)
+        syslog(LOG_INFO, "Board: %s (%s), serial %s, name from %s", g_board.model,
+               g_board.board, g_board.soc_serial, g_board.name_source);
+    else
+        syslog(LOG_WARNING, "Cannot read %s — reporting without board info", IDENTITY_JSON_FILE);
 
     /* Build MQTT topic strings */
     snprintf(g_topic_telemetry, sizeof(g_topic_telemetry),
@@ -1796,6 +1806,7 @@ int main(void)
             /* LAN addresses (WiFi / Ethernet) so the dashboard can show where
              * to reach the unit. */
             net_info_read(&srep.network);
+            srep.board = g_board;
 
             shadow_publish_reported(g_mosq, &srep);
 
@@ -1863,6 +1874,7 @@ int main(void)
             shadow_reported_t srep = {0};
             read_ota_status(srep.ota_status, sizeof(srep.ota_status));
             net_info_read(&srep.network);
+            srep.board = g_board;
             shadow_publish_reported(g_mosq, &srep);
 
             /* A minute of silence: raise "APU not responding" as a fault event

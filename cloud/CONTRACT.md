@@ -146,6 +146,18 @@ updates key by key. Absent on firmware older than the network report
 `firmware_version` is older than 1.2.82: an agent rolled back to one never
 sends the key, so the shadow keeps the newer agent's last value.
 
+`reported.board` (every report, when the agent could read its identity file):
+which board the unit runs on and where its unit name came from, so boards can be
+told apart. `{model, board, soc_serial, name_source}`: `model` is the device-tree
+model string (e.g. `"EcoFleet EF-MX8MM Cortex Controller"`), `board` the
+revision from the boot args (`"r1"`, `"r2"`, ... or `"devkit"`), `soc_serial`
+the i.MX unique ID (uppercase hex), `name_source` one of `"eeprom"` (name stored
+in the carrier EEPROM), `"data"` (the `/data` copy), `"soc-serial"` / `"mac"` /
+`"none"` (no name set: the unit runs as `BOARD-<serial>`). Absent on firmware
+older than the board report, and left out (never sent empty) when the agent
+could not read the file. The dashboard shows it as the **Board** row in Unit
+info; no version gate, since a board's facts don't change on a rollback.
+
 `reported.apu_link` (every report): `"ok"` | `"down"` — whether this cycle's
 Modbus read of the APU controller answered. `apu_link_since` is the epoch ms
 of the last change (it restarts with the agent), `heartbeat_ts` the epoch ms

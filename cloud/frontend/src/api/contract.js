@@ -173,6 +173,30 @@ export function networkView(network, firmwareVersion) {
   return { addresses, wifi: wifiText }
 }
 
+// reported.board: which board the unit runs on and where its unit name lives,
+// e.g. "EF-MX8MM (r1) · 092FAA09DAC286A5 · name stored on the board". null when
+// the unit doesn't report one (older agent). No version gate: board facts don't
+// go stale when an agent is rolled back.
+const NAME_SOURCE_LABELS = {
+  eeprom: 'name stored on the board',
+  data: 'name stored on /data',
+  'soc-serial': 'no name set',
+  mac: 'no name set',
+  none: 'no name set',
+}
+export function boardView(board) {
+  if (!board?.model && !board?.soc_serial) return null
+  const parts = []
+  if (board.model) {
+    const model = board.model.replace(/^EcoFleet /, '').replace(/ Cortex Controller$/, '')
+    parts.push(board.board ? `${model} (${board.board})` : model)
+  }
+  if (board.soc_serial) parts.push(board.soc_serial)
+  const label = Object.hasOwn(NAME_SOURCE_LABELS, board.name_source ?? '') ? NAME_SOURCE_LABELS[board.name_source] : null
+  if (label) parts.push(label)
+  return parts.join(' · ')
+}
+
 // apu_flash_state: idle | flashing | verifying | done | failed. Returns a label
 // plus flags the FirmwareTab uses to drive the pending→applied UI.
 export function apuFlashStateLabel(state) {

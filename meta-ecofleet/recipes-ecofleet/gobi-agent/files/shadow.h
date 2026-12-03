@@ -24,6 +24,7 @@
 #include <mosquitto.h>
 
 #include "net_info.h"
+#include "board_info.h"
 
 /* ── Configurable fields that can be changed via shadow ─────────────────── */
 typedef struct {
@@ -102,6 +103,10 @@ typedef struct {
      * a part that is down goes out as null so the merged cloud shadow never
      * keeps a stale address. */
     net_info_t network;
+
+    /* Which board this is and where its unit name came from (reported.board),
+     * from /run/ecofleet/identity.json. Left out of the shadow unless valid. */
+    board_info_t board;
 } shadow_reported_t;
 
 /* ── Callbacks ────────────────────────────────────────────────────────────── */

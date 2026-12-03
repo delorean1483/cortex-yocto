@@ -1,0 +1,18 @@
+[Unit]
+Description=EcoFleet unit identity (which name this board reports under)
+# Reads the carrier EEPROM record (or the /data copy, or the SoC serial) and
+# writes /run/ecofleet/unit-serial + identity.json for the agent and the UI.
+# Never writes the EEPROM; `ecofleet-name set` is the only thing that does.
+After=local-fs.target data.mount
+Before=gobi-agent.service gobi-ui.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/ecofleet-identity resolve
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ecofleet-identity
+
+[Install]
+WantedBy=multi-user.target

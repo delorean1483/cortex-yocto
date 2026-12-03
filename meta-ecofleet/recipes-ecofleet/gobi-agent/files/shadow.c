@@ -661,6 +661,17 @@ int shadow_publish_reported(struct mosquitto *mosq,
     default:                cJSON_AddNullToObject(net, "primary");            break;
     }
 
+    /* Which board this is (model, revision, SoC serial) and where its unit
+     * name came from, so the dashboard can tell boards apart. Left out when
+     * the agent could not read identity.json — never sent empty. */
+    if (reported->board.valid) {
+        cJSON *board = cJSON_AddObjectToObject(rep, "board");
+        cJSON_AddStringToObject(board, "model",       reported->board.model);
+        cJSON_AddStringToObject(board, "board",       reported->board.board);
+        cJSON_AddStringToObject(board, "soc_serial",  reported->board.soc_serial);
+        cJSON_AddStringToObject(board, "name_source", reported->board.name_source);
+    }
+
     /* Echo the assigned location back so desired == reported (no standing
      * delta). */
     pthread_mutex_lock(&s.config_mutex);

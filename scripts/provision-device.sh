@@ -55,9 +55,9 @@ chmod 600 "${CERTS_DIR}/device.key"
 echo "    device.crt: ${CERTS_DIR}/device.crt"
 echo "    device.key: ${CERTS_DIR}/device.key  (chmod 600)"
 
-# 4. Write unit serial (read by gobi-agent at runtime to build MQTT client-id)
-echo "$UNIT" > "${CERTS_DIR}/unit-serial"
-echo "    unit-serial: ${UNIT}"
+# 4. (No unit serial in the image.) The name a board reports under is set on
+#    the board itself, once, and survives updates and reflashes:
+#        ssh root@<board> ecofleet-name set ${UNIT}
 
 # 5. Attach policy to certificate
 aws iot attach-policy \
@@ -76,6 +76,7 @@ echo "    Certificate attached to thing"
 echo ""
 echo "==> ${UNIT} provisioned successfully."
 echo "    Next: kas build   (certs are now baked into the recipe)"
+echo "    Then, on the board: ecofleet-name set ${UNIT}"
 echo ""
 echo "    REMINDER: device.crt and device.key are gitignored."
 echo "    Keep them out of version control — they are per-unit secrets."

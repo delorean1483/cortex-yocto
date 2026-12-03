@@ -1,7 +1,9 @@
 [Unit]
 Description=EcoFleet Gobi Dashboard
-After=weston.service
+After=weston.service ecofleet-identity.service
 Requires=weston.service
+# The unit name shown on the panel (/run/ecofleet/unit-serial).
+Wants=ecofleet-identity.service
 
 [Service]
 Type=simple

@@ -4,8 +4,10 @@ Documentation=https://github.com/your-org/ecofleet-firmware
 # Wait for real connectivity AND a synced clock: the AWS IoT TLS handshake
 # rejects the broker cert as "not yet valid" if the RTC is unset at boot
 # (clock defaults to the year 2000), which leaves MQTT permanently stuck.
-After=network-online.target time-sync.target data.mount
+After=network-online.target time-sync.target data.mount ecofleet-identity.service
 Wants=network-online.target time-sync.target
+# The unit name (/run/ecofleet/unit-serial) comes from this oneshot.
+Requires=ecofleet-identity.service
 
 [Service]
 Type=simple

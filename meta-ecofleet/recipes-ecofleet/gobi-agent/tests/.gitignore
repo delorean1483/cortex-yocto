@@ -1,3 +1,6 @@
 test_*
 !test_*.c
+!test_*.sh
+# host build of the identity tool (run.sh)
+ecofleet-identity
 *.dSYM/

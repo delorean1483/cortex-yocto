@@ -49,6 +49,21 @@ describe('OverviewTab', () => {
     expect(within(ipRow).getByText('\u2014')).toBeTruthy()
   })
 
+  it('shows which board the unit is and where its name lives', () => {
+    mocks.shadow = { reported: { firmware_version: '1.2.88', board: {
+      model: 'EcoFleet EF-MX8MM Cortex Controller', board: 'r1',
+      soc_serial: '092FAA09DAC286A5', name_source: 'eeprom' } } }
+    renderTab(BASE)
+    const info = screen.getByRole('heading', { name: 'Unit info' }).closest('section')
+    const row = within(info).getByText('Board').parentElement
+    expect(within(row).getByText('EF-MX8MM (r1) · 092FAA09DAC286A5 · name stored on the board')).toBeTruthy()
+  })
+
+  it('has no Board row for a unit that does not report one', () => {
+    renderTab(BASE)
+    expect(screen.queryByText('Board')).toBeNull()
+  })
+
   it('leads with a fault banner naming the fault', () => {
     renderTab({ ...BASE, error: 'Low oil pressure', error_n: 1, oil_ok: false })
     expect(screen.getByRole('heading', { name: 'Low oil pressure' })).toBeTruthy()
