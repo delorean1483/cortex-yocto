@@ -94,8 +94,14 @@ check "old layout, slot b: refuse to write the running root (old p2)" "$(replay 
 # swupdate sequence is replayed (phase "preinst" stops after the preinst run).
 carry() {
     D="$TMP/carry"; rm -rf "$D"; mkdir -p "$D/etc"
-    ECOFLEET_DATA_DIR="$D/data/ecofleet"; ECOFLEET_ETC_SERIAL="$D/etc/unit-serial"
-    export ECOFLEET_DATA_DIR ECOFLEET_ETC_SERIAL
+    ECOFLEET_DATA_DIR="$D/data/identity"; ECOFLEET_ETC_SERIAL="$D/etc/unit-serial"
+    ECOFLEET_PROC_MOUNTS="$D/mounts"
+    export ECOFLEET_DATA_DIR ECOFLEET_ETC_SERIAL ECOFLEET_PROC_MOUNTS
+    if [ "${CARRY_UNMOUNTED:-}" = 1 ]; then
+        printf '/dev/root / ext4 rw 0 0\n' > "$ECOFLEET_PROC_MOUNTS"
+    else
+        printf '/dev/root / ext4 rw 0 0\n/dev/mmcblk2p4 /data ext4 rw,nosuid 0 0\n' > "$ECOFLEET_PROC_MOUNTS"
+    fi
     [ "$1" = - ] || printf '%b' "$1" > "$ECOFLEET_ETC_SERIAL"
     if [ "$2" != - ]; then mkdir -p "$ECOFLEET_DATA_DIR"; printf '%s\n' "$2" > "$ECOFLEET_DATA_DIR/unit-name"; fi
     [ -n "${CARRY_DATA_DIR:-}" ] && ECOFLEET_DATA_DIR=$CARRY_DATA_DIR
@@ -109,7 +115,7 @@ carry() {
         sh "$SCRIPTS_DIR/post-install.sh" postinst >/dev/null 2>&1 || rc=$?
     fi
     if [ -f "$ECOFLEET_DATA_DIR/unit-name" ]; then got=$(cat "$ECOFLEET_DATA_DIR/unit-name"); else got=none; fi
-    unset ECOFLEET_DATA_DIR ECOFLEET_ETC_SERIAL
+    unset ECOFLEET_DATA_DIR ECOFLEET_ETC_SERIAL ECOFLEET_PROC_MOUNTS
     printf '%s %s' "$got" "$rc"
 }
 layout new
@@ -121,6 +127,10 @@ check "name: invalid name in the image -> not carried"           "$(carry 'bad n
 check "name: no unit-serial in the image -> nothing, install ok" "$(carry - -)"                   "none 0"
 check "name: preinst phase alone -> nothing written"             "$(carry 'BENCH-R1\n' - preinst)" "none 0"
 : > "$TMP/not-a-dir"
+check "name: /data not mounted -> not carried, install ok" \
+      "$(CARRY_UNMOUNTED=1 carry 'BENCH-R1\n' -)" "none 0"
+check "name: the copy lives in root-owned /data/identity" \
+      "$(grep -c 'ECOFLEET_DATA_DIR:-/data/identity}' "$SCRIPTS_DIR/post-install.sh")" "1"
 check "name: /data not writable -> install still ok" \
       "$(CARRY_DATA_DIR="$TMP/not-a-dir/ecofleet" carry 'BENCH-R1\n' -)" "none 0"
 
