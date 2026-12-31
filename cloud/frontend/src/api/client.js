@@ -63,9 +63,10 @@ export async function apiFetch(path, options = {}) {
     }
   }
 
+  // The server's message and status, so a page can show them.
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || `HTTP ${res.status}`)
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
   }
 
   return res.json()
@@ -114,6 +115,17 @@ export const realApi = {
 
   addMaintenance: (record) =>
     apiFetch('/fleet/maintenance', { method: 'POST', body: JSON.stringify(record) }),
+
+  listFleets: () => apiFetch('/fleet/fleets'),
+
+  createFleet: ({ fleet_id, name }) =>
+    apiFetch('/fleet/fleets', { method: 'POST', body: JSON.stringify({ fleet_id, name }) }),
+
+  // fleetId null unassigns the unit.
+  setUnitFleet: (unit, fleetId) =>
+    apiFetch(`/fleet/units/${encodeURIComponent(unit)}/fleet`, {
+      method: 'PUT', body: JSON.stringify({ fleet_id: fleetId }),
+    }),
 
   listUsers: () => apiFetch('/fleet/users'),
 

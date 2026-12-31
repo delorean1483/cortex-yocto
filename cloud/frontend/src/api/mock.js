@@ -1,12 +1,22 @@
 // Dev-only mock API — lets the full UI render locally without a backend.
 // Enabled by VITE_MOCK=on (see .env.local). Never used in production builds
 // (VITE_MOCK is undefined there, so client.js selects the real api).
+// Fleets, unit assignment and users answer as cloud/CONTRACT.md section 5 says,
+// for an admin; changes last until the page reloads.
+
+import { passwordProblem } from './password.js'
 
 const REAL_UNIT = 'APU-000123'
 const DEMO_UNITS = ['APU-DEMO-01', 'APU-DEMO-02', 'APU-DEMO-03']
 const STALE_UNITS = new Set(['APU-DEMO-02'])
 // Reports, but its APU controller has stopped answering (shadow apu_link down).
 const APU_SILENT_UNIT = 'APU-000124'
+// In a fleet but has never reported.
+const NEW_UNIT = 'APU-000125'
+// Reports, but is in no fleet yet.
+const UNASSIGNED_UNIT = 'APU-000126'
+const REPORTING = [REAL_UNIT, APU_SILENT_UNIT, UNASSIGNED_UNIT]
+const hasTelemetry = (unit) => REPORTING.includes(unit) || DEMO_UNITS.includes(unit)
 
 function baseSnapshot(unit, over = {}) {
   return {
@@ -33,6 +43,7 @@ function baseSnapshot(unit, over = {}) {
 
 const SNAPSHOTS = {
   [REAL_UNIT]: baseSnapshot(REAL_UNIT),
+  [UNASSIGNED_UNIT]: baseSnapshot(UNASSIGNED_UNIT),
   'APU-DEMO-01': baseSnapshot('APU-DEMO-01', {
     demo: true, mode: 'engine', mode_n: 1, engine_status: 'running', engine_status_n: 1,
     control_status: 'climate', control_status_n: 3, rpm: 1850, ignition: true,
@@ -72,6 +83,12 @@ function fakeJwt(email, role) {
 
 const delay = (v) => new Promise((res) => setTimeout(() => res(v), 120))
 
+// Runs a handler at once; its result or refusal arrives after the delay.
+const reply = (handler) => {
+  try { return delay(handler()) }
+  catch (e) { return new Promise((_res, rej) => setTimeout(() => rej(e), 120)) }
+}
+
 // Per-unit heater ack counter — bumped when a heater command is applied, so the
 // dashboard's pending→applied badge resolves in the local demo (mirrors the
 // device shadow's reported.heater_desired_seq).
@@ -79,12 +96,73 @@ const HEATER_SEQ = {}
 
 let MY_ALERTS = false
 
-let USERS = [
-  { email: 'admin@ecofleet.io', role: 'admin', fleet: '—', status: 'active' },
-  { email: 'mgr@fleet1.com', role: 'fm', fleet: 'FLEET-001', status: 'active' },
-  { email: 'tech@fleet1.com', role: 'maint', fleet: 'FLEET-001', status: 'active' },
-  { email: 'driver@fleet1.com', role: 'eu', fleet: 'FLEET-001', status: 'active' },
+// Who is signed in; login() replaces it.
+let SELF = 'admin@ecofleet.io'
+
+const CREATED = '2026-05-01T12:00:00.000Z'
+let FLEETS = [
+  { fleet_id: 'FLEET-001', name: 'Northbound Freight', created_at: Date.parse(CREATED) },
+  { fleet_id: 'FLEET-002', name: 'Lone Star Haulers', created_at: Date.parse(CREATED) },
 ]
+// The units table: unit -> fleet_id. A unit in no fleet has no entry.
+const UNIT_FLEET = new Map([
+  [REAL_UNIT, 'FLEET-001'],
+  [APU_SILENT_UNIT, 'FLEET-002'],
+  [NEW_UNIT, 'FLEET-001'],
+])
+const person = (email, role, fleet_id = null, units = [], status = 'CONFIRMED') =>
+  ({ email, status, created: CREATED, role, fleet_id, units })
+let USERS = [
+  person('admin@ecofleet.io', 'admin'),
+  person('mgr@fleet1.com', 'fm', 'FLEET-001'),
+  person('tech@fleet1.com', 'maint', 'FLEET-001'),
+  person('driver@fleet1.com', 'eu', 'FLEET-001', [REAL_UNIT, NEW_UNIT]),
+  person('newdriver@fleet1.com', 'eu', 'FLEET-001'),
+  // A sign-in an admin has not given any access yet.
+  person('pending@fleet2.com', 'eu', null, [], 'FORCE_CHANGE_PASSWORD'),
+]
+
+const getFleet = (fleetId) => FLEETS.find((f) => f.fleet_id === fleetId)
+const fleetName = (fleetId) => getFleet(fleetId)?.name ?? null
+const findUser = (email) => USERS.find((u) => u.email === email)
+
+// A refusal in the shape client.js throws.
+const refuse = (status, message) => Object.assign(new Error(message), { status })
+
+// The API's checks (lambda/api/user-access.js and api.js), in its order.
+const ROLES = ['admin', 'fm', 'maint', 'eu']
+const UNIT_NAME = /^[A-Z][A-Z0-9-]{0,23}$/
+const FLEET_ID = /^[A-Z0-9][A-Z0-9-]{1,63}$/
+const PASSWORD_RULES =
+  'Use at least 12 characters, with an uppercase letter, a lowercase letter, a number and a symbol.'
+
+function checkPassword(password) {
+  if (typeof password !== 'string' || !password) throw refuse(400, 'password required')
+  if (passwordProblem(password)) throw refuse(400, PASSWORD_RULES)
+}
+
+// A person's { role, fleet_id, units } once `patch` is applied to `current`.
+function planAccess(current, patch) {
+  const valueOf = (field) => (patch[field] !== undefined ? patch[field] : current?.[field])
+  const role = valueOf('role')
+  if (!ROLES.includes(role)) throw refuse(400, `role must be one of: ${ROLES.join(', ')}`)
+  if (patch.units !== undefined && role !== 'eu') throw refuse(400, 'units can only be set for role eu')
+  if (role === 'admin') return { role, fleet_id: null, units: [] }
+
+  const fleetId = valueOf('fleet_id')
+  if (!fleetId) throw refuse(400, `role ${role} needs a fleet`)
+  if (!getFleet(fleetId)) throw refuse(400, 'Unknown fleet')
+  if (role !== 'eu') return { role, fleet_id: fleetId, units: [] }
+
+  const sent = valueOf('units')
+  if (sent !== undefined && !Array.isArray(sent)) throw refuse(400, 'units must be a list')
+  const units = [...new Set(sent)]
+  const misnamed = units.find((u) => typeof u !== 'string' || !UNIT_NAME.test(u))
+  if (misnamed !== undefined) throw refuse(400, `Not a unit name: ${JSON.stringify(misnamed)}`)
+  const outside = units.filter((u) => UNIT_FLEET.get(u) !== fleetId)
+  if (outside.length) throw refuse(400, `Not in fleet ${fleetId}: ${outside.join(', ')}`)
+  return { role, fleet_id: fleetId, units }
+}
 
 // Assigned map locations (mock). The real unit starts unplaced; demo units
 // have fixed spots, mirroring the API's demo behaviour.
@@ -113,20 +191,29 @@ export const mockApi = {
     return delay({ location: { unit, ...LOCATIONS[unit], source: 'assigned' } })
   },
   clearLocation: (unit) => { delete LOCATIONS[unit]; return delay({ unit, cleared: true }) },
-  login: (email) => delay({ token: fakeJwt(email || 'demo@ecofleet.io', 'admin'),
-    refresh_token: 'mock-rt', expires_in: 3600 }),
+  login: (email) => {
+    SELF = (email || SELF).trim().toLowerCase()
+    return delay({ token: fakeJwt(SELF, 'admin'), refresh_token: 'mock-rt', expires_in: 3600 })
+  },
   forgotPassword: () => delay({ message: 'If that email has an account, a reset code is on its way.' }),
   resetPassword: () => delay({ message: 'Password changed.' }),
 
-  listUnits: () => delay({ units: [
-    { unit: REAL_UNIT, demo: false },
-    { unit: APU_SILENT_UNIT, demo: false },
-    ...DEMO_UNITS.map((u) => ({ unit: u, demo: true })),
-  ] }),
+  // Units in the units table, any that reported, then the demo units.
+  listUnits: () => {
+    const row = (unit, demo) => {
+      const fleetId = UNIT_FLEET.get(unit) ?? null
+      return { unit, demo, fleet_id: fleetId, fleet_name: fleetName(fleetId) }
+    }
+    return delay({ units: [
+      ...[...new Set([...UNIT_FLEET.keys(), ...REPORTING])].sort().map((u) => row(u, false)),
+      ...DEMO_UNITS.map((u) => row(u, true)),
+    ] })
+  },
 
   // Fresh ts on every poll (a load-time ts goes stale after 60s and every
   // unit would read Offline); STALE_UNITS keep an old one to demo that state.
   getLatest: (unit) => {
+    if (!hasTelemetry(unit)) return delay({ unit, latest: null, link: null })
     const snap = SNAPSHOTS[unit] || baseSnapshot(unit)
     const old = Date.now() - (2 * 60 + 14) * 60000
     if (unit === APU_SILENT_UNIT) {
@@ -138,23 +225,29 @@ export const mockApi = {
   },
 
   getTelemetry: (unit, params = {}) => {
-    const n = Math.min(parseInt(params.limit || '60', 10), 240)
+    const n = hasTelemetry(unit) ? Math.min(parseInt(params.limit || '60', 10), 240) : 0
     return delay({ unit, count: n, telemetry: series(unit, n) })
   },
 
-  getFaults: (unit) => delay({ unit, count: 2, faults: [
-    { ts: Date.now() - 4 * 60000, fault: '0x0003', description: 'Low battery', state: 'active' },
-    { ts: Date.now() - 3 * 3600000, fault: '0x0000', description: 'No fault', state: 'cleared' },
-  ] }),
+  getFaults: (unit) => {
+    const faults = hasTelemetry(unit) ? [
+      { ts: Date.now() - 4 * 60000, fault: '0x0003', description: 'Low battery', state: 'active' },
+      { ts: Date.now() - 3 * 3600000, fault: '0x0000', description: 'No fault', state: 'cleared' },
+    ] : []
+    return delay({ unit, count: faults.length, faults })
+  },
 
-  getShadow: (unit) => delay({ unit, shadow_exists: true, version: 12,
-    reported: { report_mode: 'normal', poll_interval_s: reportedInterval(unit), online: true, stale_seconds: 4,
-      apu_fw_version: SNAPSHOTS[unit]?.apu_fw_version ?? 10240,
-      firmware_version: '1.2.39',  // one behind the channel latest (1.2.40) -> demo shows "update available"
-      network: { wifi: { ip: '192.168.0.211', ssid: 'Yard WiFi', signal_dbm: -61 }, eth: null, primary: 'wifi' },
-      board: { model: 'EcoFleet EF-MX8MM Cortex Controller', board: 'r1', soc_serial: '092FAA09DAC286A5', name_source: 'eeprom' },
-      heater_desired_seq: HEATER_SEQ[unit] || 0 },
-    desired: {}, delta: {}, last_updated: Date.now() }),
+  getShadow: (unit) => delay(!hasTelemetry(unit)
+    ? { unit, shadow_exists: false,
+        message: 'Shadow not yet created — device has not connected since provisioning.' }
+    : { unit, shadow_exists: true, version: 12,
+        reported: { report_mode: 'normal', poll_interval_s: reportedInterval(unit), online: true, stale_seconds: 4,
+          apu_fw_version: SNAPSHOTS[unit]?.apu_fw_version ?? 10240,
+          firmware_version: '1.2.39',  // one behind the channel latest (1.2.40) -> demo shows "update available"
+          network: { wifi: { ip: '192.168.0.211', ssid: 'Yard WiFi', signal_dbm: -61 }, eth: null, primary: 'wifi' },
+          board: { model: 'EcoFleet EF-MX8MM Cortex Controller', board: 'r1', soc_serial: '092FAA09DAC286A5', name_source: 'eeprom' },
+          heater_desired_seq: HEATER_SEQ[unit] || 0 },
+        desired: {}, delta: {}, last_updated: Date.now() }),
 
   setConfig: (unit, config) => {
     if (config.poll_interval_s !== undefined) {
@@ -209,11 +302,66 @@ export const mockApi = {
     ],
   }),
 
-  listUsers: () => delay({ users: USERS }),
-  createUser: (u) => { USERS = [...USERS, { status: 'invited', fleet: '—', ...u }]; return delay({ ok: true }) },
-  updateUser: (email, patch) => { USERS = USERS.map((x) => x.email === email ? { ...x, ...patch } : x); return delay({ ok: true }) },
-  deleteUser: (email) => { USERS = USERS.filter((x) => x.email !== email); return delay({ ok: true }) },
-  setUserPassword: (email) => delay({ email, message: 'Password updated.' }),
+  listFleets: () => delay({ fleets: [...FLEETS].sort((a, b) => (a.fleet_id < b.fleet_id ? -1 : 1)) }),
+  createFleet: ({ fleet_id, name }) => reply(() => {
+    if (typeof fleet_id !== 'string' || !FLEET_ID.test(fleet_id))
+      throw refuse(400, 'fleet_id must be 2-64 capital letters, digits and dashes, and not start with a dash')
+    const trimmed = typeof name === 'string' ? name.trim() : ''
+    if (!trimmed || trimmed.length > 60) throw refuse(400, 'name must be 1-60 characters')
+    if (getFleet(fleet_id)) throw refuse(409, 'Fleet already exists')
+    const fleet = { fleet_id, name: trimmed, created_at: Date.now() }
+    FLEETS = [...FLEETS, fleet]
+    return { fleet }
+  }),
+  setUnitFleet: (unit, fleetId) => reply(() => {
+    if (DEMO_UNITS.includes(unit)) throw refuse(400, 'demo units cannot be in a fleet')
+    if (!UNIT_NAME.test(unit))
+      throw refuse(400, 'a unit name is 1-24 capital letters, digits and dashes, and starts with a letter')
+    if (fleetId === undefined) throw refuse(400, 'fleet_id required, or null to unassign')
+    if (fleetId === null) UNIT_FLEET.delete(unit)
+    else if (getFleet(fleetId)) UNIT_FLEET.set(unit, fleetId)
+    else throw refuse(400, 'Unknown fleet')
+    return { unit, fleet_id: fleetId }
+  }),
+
+  listUsers: () => {
+    const users = USERS.map(({ email, status, created, role, fleet_id, units }) =>
+      ({ email, status, created, role, fleet_id, fleet_name: fleetName(fleet_id), units: [...units] }))
+    return delay({ count: users.length, users })
+  },
+  createUser: (body) => reply(() => {
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+    if (!email) throw refuse(400, 'email required')
+    if (!/^[^\s@%]+@[^\s@%]+$/.test(email)) throw refuse(400, 'email is not valid')
+    if (typeof body.password !== 'string' || !body.password) throw refuse(400, 'password required')
+    const next = planAccess(null, body)
+    if (findUser(email)) throw refuse(409, 'User already exists')
+    checkPassword(body.password)
+    USERS = [...USERS, { email, status: 'CONFIRMED', created: new Date().toISOString(), ...next }]
+    return { email, ...next, message: 'User created.' }
+  }),
+  updateUser: (email, patch) => reply(() => {
+    if (['role', 'fleet_id', 'units'].every((field) => patch[field] === undefined))
+      throw refuse(400, 'role, fleet_id or units required')
+    const current = findUser(email)
+    if (email.toLowerCase() === SELF && patch.role !== undefined && patch.role !== (current?.role ?? 'admin'))
+      throw refuse(400, "You can't change your own role")
+    if (!current) throw refuse(404, 'User not found')
+    const next = planAccess(current, patch)
+    USERS = USERS.map((u) => (u === current ? { ...u, ...next } : u))
+    return { email, ...next, message: 'User updated.' }
+  }),
+  deleteUser: (email) => reply(() => {
+    if (email.toLowerCase() === SELF) throw refuse(400, 'Cannot delete your own account')
+    if (!findUser(email)) throw refuse(404, 'User not found')
+    USERS = USERS.filter((u) => u.email !== email)
+    return { email, message: 'User deleted.' }
+  }),
+  setUserPassword: (email, password) => reply(() => {
+    checkPassword(password)
+    if (!findUser(email)) throw refuse(404, 'User not found')
+    return { email, message: 'Password updated.' }
+  }),
 
   getMaintenance: (unit) => delay({ unit, records: [
     { unit, date: '2026-05-24', type: 'oil_change', tech: 'R. Holt', status: 'done' },

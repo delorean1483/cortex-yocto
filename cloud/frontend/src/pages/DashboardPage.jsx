@@ -6,7 +6,7 @@ import {
 import StatusBadge from '../components/StatusBadge.jsx'
 import SearchInput from '../components/SearchInput.jsx'
 import { useUnits, useUnitLatest } from '../data/hooks.js'
-import { unitView, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText } from '../api/contract.js'
+import { unitView, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText, noUnitsText } from '../api/contract.js'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
 const TONE_TEXT = { err: 'var(--err)', warn: 'var(--warn)' }
@@ -247,7 +247,7 @@ export default function DashboardPage() {
       )}
 
       {!isLoading && list.length === 0 && (
-        <div className="notice">No units found. Fleet data appears once a device connects to IoT Core and sends telemetry.</div>
+        <div className="notice">{noUnitsText('admin')}</div>
       )}
 
       {!isLoading && list.length > 0 && shown.length === 0 && (

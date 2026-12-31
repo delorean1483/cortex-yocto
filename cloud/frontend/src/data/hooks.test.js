@@ -8,9 +8,11 @@ vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts) => { seen.push(opts); return {} },
   useQueryClient: () => qc,
 }))
-vi.mock('../api/client.js', () => ({ api: {} }))
+const api = vi.hoisted(() => ({ listFleets: vi.fn(), createFleet: vi.fn(), setUnitFleet: vi.fn() }))
+vi.mock('../api/client.js', () => ({ api }))
 
-import { useUnitLatest, useFleetLatest, useSetMyAlerts, LATEST_POLL_MS } from './hooks.js'
+import { useUnitLatest, useFleetLatest, useSetMyAlerts, useFleets, useCreateFleet, useSetUnitFleet,
+         LATEST_POLL_MS } from './hooks.js'
 
 describe('useUnitLatest', () => {
   it('polls every 15s — each poll is an InfluxDB query per unit per open tab', () => {
@@ -41,5 +43,59 @@ describe('latest telemetry carries the APU link', () => {
   it('useFleetLatest', () => {
     useFleetLatest(['TRUCK-001'])
     expect(seen.at(-1).select({ unit: 'TRUCK-001', latest: null, link })).toEqual({ link })
+  })
+})
+
+describe('a unit that never reported', () => {
+  const never = { unit: 'TRUCK-009', latest: null, link: null }
+  it('is null data, not missing data', () => {
+    useUnitLatest('TRUCK-009')
+    expect(seen.at(-1).select(never)).toBeNull()
+    useFleetLatest(['TRUCK-009'])
+    expect(seen.at(-1).select(never)).toBeNull()
+  })
+})
+
+describe('useFleets', () => {
+  it('does not fetch until enabled', () => {
+    useFleets(false)
+    expect(seen.at(-1).enabled).toBe(false)
+    useFleets(undefined)
+    expect(seen.at(-1).enabled).toBe(false)
+  })
+  it('lists the fleets when enabled', () => {
+    useFleets(true)
+    const opts = seen.at(-1)
+    expect(opts).toMatchObject({ enabled: true, queryKey: ['fleets'] })
+    opts.queryFn()
+    expect(api.listFleets).toHaveBeenCalled()
+    expect(opts.select({ fleets: [{ fleet_id: 'F-1' }] })).toEqual([{ fleet_id: 'F-1' }])
+    expect(opts.select({})).toEqual([])
+  })
+})
+
+const invalidated = () => qc.invalidateQueries.mock.calls.map(([q]) => q.queryKey[0]).sort()
+
+describe('useCreateFleet', () => {
+  it('creates the fleet and re-reads the fleets', () => {
+    useCreateFleet()
+    const opts = seen.at(-1)
+    opts.mutationFn({ fleet_id: 'F-1', name: 'One' })
+    expect(api.createFleet).toHaveBeenCalledWith({ fleet_id: 'F-1', name: 'One' })
+    qc.invalidateQueries.mockClear()
+    opts.onSuccess()
+    expect(invalidated()).toEqual(['fleets'])
+  })
+})
+
+describe('useSetUnitFleet', () => {
+  it('moves the unit and re-reads everything that shows its fleet', () => {
+    useSetUnitFleet()
+    const opts = seen.at(-1)
+    opts.mutationFn({ unit: 'A1', fleetId: null })
+    expect(api.setUnitFleet).toHaveBeenCalledWith('A1', null)
+    qc.invalidateQueries.mockClear()
+    opts.onSuccess()
+    expect(invalidated()).toEqual(['locations', 'units', 'users'])
   })
 })

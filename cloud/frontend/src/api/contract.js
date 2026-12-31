@@ -244,7 +244,7 @@ export function unitView(tele, now = Date.now()) {
       seen: `Unit reported ${ageText(now - Number(tele.link.heartbeat_ts))}`, stale: true, attention: true }
   }
   if (!tele || tele.ts == null) {
-    return { tone: 'off', status: 'No data', headline: 'Waiting for first report', seen: '—', stale: true, attention: false }
+    return { tone: 'off', status: 'Offline', headline: 'No recent data', seen: '—', stale: true, attention: true }
   }
   const age = now - Number(tele.ts)
   if (age > 60000) {
@@ -447,14 +447,27 @@ export function toneCounts(rows) {
   return out
 }
 
-// tone null = any. q is a trimmed, case-insensitive substring of unit or
-// fleet_id. Rows without a view pass only when no tone is selected.
+// A unit's or person's fleet as shown: its name, else its id; null without one.
+export function fleetLabel(u) {
+  return u?.fleet_name || u?.fleet_id || null
+}
+
+// What to say when the signed-in person's unit list is empty. A role that isn't
+// known reads as an end user, as in the API.
+export function noUnitsText(role) {
+  if (role === 'admin') return 'No units found. Fleet data appears once a device connects to IoT Core and sends telemetry.'
+  if (role === 'fm' || role === 'maint') return 'No APUs in this fleet yet.'
+  return 'No APU is assigned to you yet. Ask your fleet manager.'
+}
+
+// tone null = any. q is a trimmed, case-insensitive substring of unit, fleet_id
+// or fleet_name. Rows without a view pass only when no tone is selected.
 export function filterRows(rows, { tone, q }) {
   const needle = String(q || '').trim().toLowerCase()
   return rows.filter((r) => {
     if (tone && r.view?.tone !== tone) return false
     if (!needle) return true
-    return [r.u.unit, r.u.fleet_id].some((s) => s != null && String(s).toLowerCase().includes(needle))
+    return [r.u.unit, r.u.fleet_id, r.u.fleet_name].some((s) => s != null && String(s).toLowerCase().includes(needle))
   })
 }
 

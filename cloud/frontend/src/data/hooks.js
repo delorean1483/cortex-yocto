@@ -148,3 +148,33 @@ export function useSetConfig() {
     onSuccess: (_r, { unit }) => qc.invalidateQueries({ queryKey: ['shadow', unit] }),
   })
 }
+
+// Admin only: pass false for anyone else, and nothing is fetched.
+export function useFleets(enabled) {
+  return useQuery({
+    queryKey: ['fleets'],
+    enabled: !!enabled,
+    queryFn: () => api.listFleets(),
+    select: (d) => d.fleets || [],
+  })
+}
+
+export function useCreateFleet() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ fleet_id, name }) => api.createFleet({ fleet_id, name }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['fleets'] }),
+  })
+}
+
+// Moves a unit to a fleet, or unassigns it with fleetId null. Who can see the
+// unit changes with it, so every list that depends on that is re-read.
+export function useSetUnitFleet() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ unit, fleetId }) => api.setUnitFleet(unit, fleetId),
+    onSuccess: () => {
+      for (const key of ['units', 'users', 'locations']) qc.invalidateQueries({ queryKey: [key] })
+    },
+  })
+}
