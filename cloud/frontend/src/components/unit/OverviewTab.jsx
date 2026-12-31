@@ -69,7 +69,7 @@ function Group({ id, title, Icon, badge, children }) {
 function HeaterToggle({ tele, unit, isDemo, offline }) {
   const command = useCommand()
   const { allowed, reason } = useCan('heater')
-  const [confirm, setConfirm] = useState(null) // the unit being confirmed
+  const [confirm, setConfirm] = useState(null) // { unit, on } as when it opened; `on` is what to switch to
   const ext = heaterExt(tele)
   const fault = ext && !!tele.heater_fault
   const on = ext ? !['off', 'fault', 'detecting'].includes(tele.heater_phase) : tele.heater_state !== 'off'
@@ -81,16 +81,16 @@ function HeaterToggle({ tele, unit, isDemo, offline }) {
 
   return (
     <>
-      <button className="btn btn-lg" disabled={disabled} title={title} onClick={() => setConfirm(unit)}>
+      <button className="btn btn-lg" disabled={disabled} title={title} onClick={() => setConfirm({ unit, on: !on })}>
         {on ? 'Turn heater off' : 'Turn heater on'}
       </button>
       <ConfirmDialog
         open={!!confirm}
-        title={on ? 'Turn heater OFF' : 'Turn heater ON'}
-        body={`${on ? 'Stop' : 'Start'} the diesel heater on ${confirm}?`}
+        title={confirm?.on ? 'Turn heater ON' : 'Turn heater OFF'}
+        body={`${confirm?.on ? 'Start' : 'Stop'} the diesel heater on ${confirm?.unit}?`}
         confirmLabel="Send"
         pending={command.isPending}
-        onConfirm={() => command.mutate({ unit: confirm, body: { heater: { on: on ? 0 : 1 } } }, { onSettled: () => setConfirm(null) })}
+        onConfirm={() => command.mutate({ unit: confirm.unit, body: { heater: { on: confirm.on ? 1 : 0 } } }, { onSettled: () => setConfirm(null) })}
         onCancel={() => setConfirm(null)}
       />
     </>

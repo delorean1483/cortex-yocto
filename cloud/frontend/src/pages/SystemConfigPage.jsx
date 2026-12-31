@@ -54,7 +54,7 @@ function UnitSettings({ unit }) {
   const reported = shadow?.reported?.poll_interval_s
   const [choice, setChoice] = useState(null)
   const [request, setRequest] = useState(null) // { value, sentAt }
-  const [confirmInterval, setConfirmInterval] = useState(false)
+  const [confirmInterval, setConfirmInterval] = useState(null) // the seconds being confirmed
   const [confirmReboot, setConfirmReboot] = useState(false)
   const [msg, setMsg] = useState(null)
   const [now, setNow] = useState(() => Date.now())
@@ -68,8 +68,8 @@ function UnitSettings({ unit }) {
     || (status === 'pending' && choice === request?.value)
 
   const sendInterval = () => {
-    const value = choice
-    setConfirmInterval(false)
+    const value = confirmInterval
+    setConfirmInterval(null)
     setConfig.mutate({ unit, config: { poll_interval_s: value } }, {
       onSuccess: () => { setRequest({ value, sentAt: Date.now() }); setMsg(null) },
       onError: (e) => setMsg({ ok: false, text: `Couldn't change the interval: ${e.message}` }),
@@ -121,7 +121,7 @@ function UnitSettings({ unit }) {
                     </label>
                   ))}
                 </div>
-                <button className="btn btn-primary" onClick={() => setConfirmInterval(true)}
+                <button className="btn btn-primary" onClick={() => setConfirmInterval(choice)}
                   disabled={intervalDisabled}>
                   Change interval
                 </button>
@@ -171,13 +171,13 @@ function UnitSettings({ unit }) {
       </div>
 
       <ConfirmDialog
-        open={confirmInterval}
-        title={`Change reporting interval to ${choice} s?`}
-        body={`${unit} will read the APU and send telemetry every ${choice} seconds.`}
+        open={confirmInterval != null}
+        title={`Change reporting interval to ${confirmInterval} s?`}
+        body={`${unit} will read the APU and send telemetry every ${confirmInterval} seconds.`}
         confirmLabel="Change interval"
         pending={setConfig.isPending}
         onConfirm={sendInterval}
-        onCancel={() => setConfirmInterval(false)}
+        onCancel={() => setConfirmInterval(null)}
       />
       <ConfirmDialog
         open={confirmReboot}

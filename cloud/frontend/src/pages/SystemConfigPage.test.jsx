@@ -44,6 +44,16 @@ describe('SystemConfigPage', () => {
     expect(screen.getByText('Pending').className).toContain('t-warn')
   })
 
+  it('an open confirmation keeps the interval it was opened with', () => {
+    render(<SystemConfigPage />)
+    fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change interval' }))
+    fireEvent.click(screen.getByRole('radio', { name: '20 s' }))
+    expect(screen.getByText('Change reporting interval to 15 s?')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change interval' }).at(-1))
+    expect(state.mutate.mock.calls[0][0].config).toEqual({ poll_interval_s: 15 })
+  })
+
   it('does not re-send the same interval while it is still pending', () => {
     render(<SystemConfigPage />)
     fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
