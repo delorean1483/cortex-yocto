@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # EcoFleet — create-fleet-user.sh
 # Creates a Cognito user in the EcoFleet user pool.
-# AWS sends a temporary password to the email; user must change it on first login.
-# The new login has no access until an admin sets its role and fleet on the
-# dashboard's Users page.
+# Before the person can sign in, an admin must set their password, role and fleet
+# on the dashboard's Users page. Cognito also emails them a temporary password,
+# which the dashboard sign-in doesn't use.
 #
 # Usage: create-fleet-user.sh <email>
 # Example: create-fleet-user.sh person@example.com
@@ -50,6 +50,6 @@ aws cognito-idp admin-create-user \
   | jq -r '"    Status: " + .User.UserStatus'
 
 echo ""
-echo "==> Done. Temporary password sent to ${EMAIL}."
-echo "    User must change password on first login (Cognito FORCE_CHANGE_PASSWORD)."
-echo "    No access yet: an admin must now set their role and fleet on the Users page."
+echo "==> Done. Account created for ${EMAIL}."
+echo "    Before they can sign in, an admin must set their password, role and fleet"
+echo "    on the dashboard's Users page."
