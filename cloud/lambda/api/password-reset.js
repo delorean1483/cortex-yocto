@@ -17,6 +17,8 @@ const THROTTLED = ['LimitExceededException', 'TooManyRequestsException', 'TooMan
 
 const reply = (status, error) => ({ status, body: { error } });
 const trimmed = (v) => (typeof v === 'string' ? v.trim() : '');
+// Cognito compares usernames case-sensitively, so typed ones are sent in lowercase.
+const typedEmail = (v) => trimmed(v).toLowerCase();
 
 function parseJson(rawBody) {
   try {
@@ -29,7 +31,7 @@ function parseJson(rawBody) {
 function parseForgotBody(rawBody) {
   const body = parseJson(rawBody);
   if (!body) return { error: 'Invalid JSON' };
-  const email = trimmed(body.email);
+  const email = typedEmail(body.email);
   if (!email) return { error: 'email required' };
   return { email };
 }
@@ -39,7 +41,7 @@ function parseForgotBody(rawBody) {
 function parseResetBody(rawBody) {
   const body = parseJson(rawBody);
   if (!body) return { error: 'Invalid JSON' };
-  const email = trimmed(body.email);
+  const email = typedEmail(body.email);
   const code  = trimmed(body.code);
   const password = typeof body.password === 'string' ? body.password : '';
   if (!email)    return { error: 'email required' };
@@ -93,5 +95,5 @@ function setPasswordErrorReply(e) {
 module.exports = {
   parseForgotBody, parseResetBody, parseSetPasswordBody,
   forgotErrorReply, resetErrorReply, setPasswordErrorReply,
-  FORGOT_SENT, PASSWORD_RULES,
+  typedEmail, FORGOT_SENT, PASSWORD_RULES,
 };

@@ -16,7 +16,8 @@ const jwt                                                          = require('js
 const { randomUUID }                                               = require('crypto');
 const { mapTelemetryRow }                                          = require('./telemetry-view');
 const { linkView }                                                 = require('./link-view');
-const { validateCommand, authorizeCommand, authorizeConfig, canWrite } = require('./permissions');
+const { validateCommand, authorizeCommand, authorizeConfig, canWrite,
+        MATRIX }                                                    = require('./permissions');
 const { isDemoUnit, listDemoUnits, demoLatest, demoSeries }        = require('./demo');
 const { buildReports, faultCountFlux }                             = require('./reports-view');
 const { parseReleases, supportsRemoteReboot, REBOOT_MIN_FW }       = require('./releases-view');
@@ -28,7 +29,7 @@ const { validateLocation, mergeLocations, locationShadowDesired,
 const { parseAlertsBody }                                          = require('./me-alerts');
 const { parseForgotBody, parseResetBody, parseSetPasswordBody,
         forgotErrorReply, resetErrorReply, setPasswordErrorReply,
-        FORGOT_SENT }                                               = require('./password-reset');
+        typedEmail, FORGOT_SENT }                                   = require('./password-reset');
 
 // ── Environment ───────────────────────────────────────────────────────────────
 const REGION            = process.env.AWS_REGION || 'us-east-1';
@@ -108,6 +109,38 @@ function requireRole(claims, ...allowed) {
   }
 }
 
+// ── Sign-in identity ──────────────────────────────────────────────────────────
+
+// Cognito's ID token -> whose it is. The email is kept exactly as Cognito gives
+// it: it is the users-table key. Only for a token that came straight from
+// Cognito, because the signature is not checked.
+function identityFromIdToken(idToken) {
+  let claims;
+  try { claims = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8')); }
+  catch { /* the parse error quotes the token, so it goes no further */ }
+  if (typeof claims?.email !== 'string' || !claims.email)
+    throw new Error('Cognito ID token is unreadable or has no email');
+  return { email: claims.email, verified: claims.email_verified === true };
+}
+
+// No record, or a role that isn't one of ours, is an end user. A failed read
+// rejects, so nobody signs in with a guessed role.
+async function storedRole(email) {
+  const { Item } = await ddb.send(new GetCommand({
+    TableName: USERS_TABLE, Key: { email }, ConsistentRead: true,
+  }));
+  return Object.hasOwn(MATRIX, Item?.role) ? Item.role : 'eu';
+}
+
+// The API's own token for the person Cognito just signed in (login or refresh).
+async function issueToken(idToken) {
+  const { email, verified } = identityFromIdToken(idToken);
+  if (!verified) throw Object.assign(new Error('Email not verified'), { statusCode: 403 });
+  const role   = await storedRole(email);
+  const secret = await getJwtSecret();
+  return jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
+}
+
 // ── Route handlers ────────────────────────────────────────────────────────────
 
 // POST /auth/login
@@ -115,7 +148,8 @@ async function handleLogin(event) {
   let body;
   try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
 
-  const { email, password } = body;
+  const { password } = body;
+  const email = typedEmail(body.email);
   if (!email || !password) return err(400, 'email and password required');
 
   let cognitoResult;
@@ -137,16 +171,7 @@ async function handleLogin(event) {
     throw e;
   }
 
-  // Look up role from DynamoDB (defaults to 'eu' if not found)
-  let role = 'eu';
-  try {
-    const r = await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { email } }));
-    if (r.Item?.role) role = r.Item.role;
-  } catch { /* non-fatal — default role applies */ }
-
-  const secret = await getJwtSecret();
-  const token  = jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
-
+  const token = await issueToken(cognitoResult.IdToken);
   return resp(200, {
     token,
     refresh_token: cognitoResult.RefreshToken,
@@ -176,21 +201,7 @@ async function handleRefresh(event) {
     throw e;
   }
 
-  let email = 'unknown';
-  try {
-    const idPayload = JSON.parse(Buffer.from(cognitoResult.IdToken.split('.')[1], 'base64').toString());
-    email = idPayload.email || idPayload['cognito:username'] || 'unknown';
-  } catch { /* non-fatal */ }
-
-  let role = 'eu';
-  try {
-    const r = await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { email } }));
-    if (r.Item?.role) role = r.Item.role;
-  } catch { /* non-fatal */ }
-
-  const secret = await getJwtSecret();
-  const token  = jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
-
+  const token = await issueToken(cognitoResult.IdToken);
   return resp(200, { token, expires_in: 3600 });
 }
 
@@ -689,18 +700,23 @@ async function handleGetMyAlerts(claims) {
 }
 
 // PUT /fleet/me/alerts  { email_alerts: boolean }
-// Sets only this attribute, so a login with no users-table item yet gets one
-// without a role (it keeps defaulting to 'eu').
+// Sets only this attribute, on a record an admin has already made.
 async function handlePutMyAlerts(event, claims) {
   const parsed = parseAlertsBody(event.body);
   if (parsed.error) return err(400, parsed.error);
-  await ddb.send(new UpdateCommand({
-    TableName:                 USERS_TABLE,
-    Key:                       { email: claims.email },
-    UpdateExpression:          'SET #a = :on',
-    ExpressionAttributeNames:  { '#a': 'email_alerts' },
-    ExpressionAttributeValues: { ':on': parsed.email_alerts },
-  }));
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName:                 USERS_TABLE,
+      Key:                       { email: claims.email },
+      UpdateExpression:          'SET #a = :on',
+      ConditionExpression:       'attribute_exists(email)',
+      ExpressionAttributeNames:  { '#a': 'email_alerts' },
+      ExpressionAttributeValues: { ':on': parsed.email_alerts },
+    }));
+  } catch (e) {
+    if (e.name === 'ConditionalCheckFailedException') return err(403, 'Your account has no access yet');
+    throw e;
+  }
   return resp(200, { email: claims.email, email_alerts: parsed.email_alerts });
 }
 
@@ -887,3 +903,5 @@ exports.handler = async (event) => {
     return err(500, 'Internal server error');
   }
 };
+
+exports.identityFromIdToken = identityFromIdToken;

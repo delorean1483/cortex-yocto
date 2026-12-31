@@ -14,8 +14,8 @@ const check = (name, fn) => {
 };
 const cognitoError = (name) => Object.assign(new Error(name), { name });
 
-check('forgot: takes a trimmed email', () => {
-  assert.deepStrictEqual(parseForgotBody('{"email":"  a@b.co "}'), { email: 'a@b.co' });
+check('forgot: takes a trimmed, lowercase email', () => {
+  assert.deepStrictEqual(parseForgotBody('{"email":"  A@b.Co "}'), { email: 'a@b.co' });
 });
 
 check('forgot: rejects a missing email or bad JSON', () => {
@@ -24,10 +24,10 @@ check('forgot: rejects a missing email or bad JSON', () => {
   }
 });
 
-check('reset: takes email, code and password; trims the email and code only', () => {
+check('reset: takes email, code and password; trims the email and code, lowercases the email only', () => {
   assert.deepStrictEqual(
-    parseResetBody('{"email":" a@b.co","code":" 123456 ","password":" Pw-123456789 "}'),
-    { email: 'a@b.co', code: '123456', password: ' Pw-123456789 ' });
+    parseResetBody('{"email":" A@b.co","code":" 12345A ","password":" Pw-123456789 "}'),
+    { email: 'a@b.co', code: '12345A', password: ' Pw-123456789 ' });
 });
 
 check('reset: each field is required', () => {
