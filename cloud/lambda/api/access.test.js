@@ -164,6 +164,13 @@ const U = (role, fleet_id, units) => ({ email: 'x', role, fleet_id, units });
     assert.deepStrictEqual(reads(io), [['getUnit', 'A1'], ['getUnit', 'B1'], ['getUnit', 'U1'], ['getUnit', 'GONE']]);
   });
 
+  await check('visibleUnits reads only assigned units that are names', async () => {
+    const users = { eu: U('eu', 'A', [null, 7, ['A2'], '', 'A1']) };
+    const { map, io } = await visible('eu', memoryIo({ users, units: UNITS }));
+    assert.deepStrictEqual(map, new Map([['A1', 'A']]));
+    assert.deepStrictEqual(reads(io), [['getUnit', 'A1']]);
+  });
+
   await check('admin lists everything in the table', async () => {
     const io = world();
     const listAll = io.listAllUnits;

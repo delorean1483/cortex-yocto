@@ -11,6 +11,7 @@
 //     cognitoUsers: [{ email, password }],             // see cognitoUser()
 //     influxRows: (query) => rows,                     // default: no rows
 //     shadows: { 'TRUCK-001': { state: { reported } } },
+//     s3Keys: ['releases/1.2.84/cortex.raucb'],        // objects in the OTA bucket
 //     ddbPageSize: 2,                                  // default: one page
 //     demoUnits: true,                                 // default: off
 //   });
@@ -31,6 +32,7 @@ const v8 = require('node:v8');
 const { SecretsManagerClient } = require('@aws-sdk/client-secrets-manager');
 const { CognitoIdentityProviderClient } = require('@aws-sdk/client-cognito-identity-provider');
 const { IoTDataPlaneClient } = require('@aws-sdk/client-iot-data-plane');
+const { S3Client } = require('@aws-sdk/client-s3');
 const { DynamoDBDocumentClient } = require('@aws-sdk/lib-dynamodb');
 const { marshall, unmarshall } = require('@aws-sdk/util-dynamodb');
 const { InfluxDB } = require('@influxdata/influxdb-client');
@@ -46,6 +48,7 @@ const TABLES = {
 };
 const JWT_SECRET = 'test-jwt-secret';
 const RESET_CODE = '123456';
+const OTA_BUCKET = 'test-ota-bucket';
 const SECRETS = { 'test-jwt-arn': JWT_SECRET, 'test-influx-arn': 'test-influx-token' };
 
 // Pinned here, so the shell's own values can't change a result.
@@ -61,7 +64,7 @@ Object.assign(process.env, {
   FLEETS_TABLE: TABLES.fleets,
   LOCATIONS_TABLE: TABLES.locations,
   MAINTENANCE_TABLE: TABLES.maintenance,
-  OTA_BUCKET: 'test-ota-bucket',
+  OTA_BUCKET,
   DEMO_UNITS: 'off',
 });
 
@@ -468,6 +471,32 @@ const IOT = {
   },
 };
 
+// ── S3 ────────────────────────────────────────────────────────────────────────
+const S3 = {
+  // One page. Keys that share a prefix up to the delimiter become CommonPrefixes.
+  ListObjectsV2Command(input, { s3Keys }) {
+    only('ListObjectsV2', input, ['Bucket', 'Prefix', 'Delimiter']);
+    const { Bucket, Prefix = '', Delimiter } = input;
+    if (Bucket !== OTA_BUCKET) throw unsupported(`unknown bucket ${Bucket}`);
+    const keys = [];
+    const prefixes = new Set();
+    for (const key of s3Keys.filter((k) => k.startsWith(Prefix)).sort()) {
+      const end = Delimiter ? key.indexOf(Delimiter, Prefix.length) : -1;
+      if (end < 0) keys.push(key);
+      else prefixes.add(key.slice(0, end + Delimiter.length));
+    }
+    const KeyCount = keys.length + prefixes.size;
+    if (KeyCount > 1000) throw unsupported('ListObjectsV2 with more than one page');
+    return {
+      KeyCount,
+      IsTruncated: false,
+      ...(keys.length ? { Contents: keys.map((Key) => ({ Key })) } : {}),
+      ...(prefixes.size ? { CommonPrefixes: [...prefixes].map((p) => ({ Prefix: p })) } : {}),
+    };
+  },
+};
+
+// ── Secrets Manager ───────────────────────────────────────────────────────────
 const SECRETS_MANAGER = {
   GetSecretValueCommand({ SecretId }) {
     if (!Object.hasOwn(SECRETS, SecretId)) throw unsupported(`unknown secret ${SecretId}`);
@@ -497,6 +526,7 @@ function fake(Client, commands, callsKey, failure = () => null) {
 fake(DynamoDBDocumentClient, DDB, 'ddb', ddbFailure);
 fake(CognitoIdentityProviderClient, COGNITO, 'cognito', cognitoFailure);
 fake(IoTDataPlaneClient, IOT, 'iot');
+fake(S3Client, S3);
 fake(SecretsManagerClient, SECRETS_MANAGER);
 
 async function collectRows(query, ...rest) {
@@ -563,7 +593,7 @@ function loadHandler() {
 
 function makeWorld({
   users = [], units = [], fleets = [], cognitoUsers = [],
-  influxRows = () => [], shadows = {}, ddbPageSize = Infinity, demoUnits = false,
+  influxRows = () => [], shadows = {}, s3Keys = [], ddbPageSize = Infinity, demoUnits = false,
 } = {}) {
   return {
     db: makeTables({ [TABLES.users]: users, [TABLES.units]: units, [TABLES.fleets]: fleets }),
@@ -573,6 +603,7 @@ function makeWorld({
     cognitoFailures: [],
     cognitoUsers: cognitoUsers.map(cognitoUser),
     influxRows,
+    s3Keys,
     shadows: new Map(Object.entries(shadows).map(([unit, doc]) => [THING_PREFIX + unit, structuredClone(doc)])),
     calls: { influx: [], iot: [], ddb: [], cognito: [] },
   };
@@ -640,9 +671,9 @@ module.exports = { makeApi, TABLES, JWT_SECRET, RESET_CODE };
 // ── Self-checks ───────────────────────────────────────────────────────────────
 async function selfCheck() {
   const assert = require('node:assert');
-  const { S3Client, ListObjectsV2Command } = require('@aws-sdk/client-s3');
+  const { ListObjectsV2Command, HeadObjectCommand } = require('@aws-sdk/client-s3');
   const { GetCommand, PutCommand, UpdateCommand, ScanCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
-  const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+  const { DynamoDBClient, ListTablesCommand } = require('@aws-sdk/client-dynamodb');
   const { GetThingShadowCommand, UpdateThingShadowCommand } = require('@aws-sdk/client-iot-data-plane');
 
   let failed = 0;
@@ -673,14 +704,32 @@ async function selfCheck() {
   });
 
   await check('a client with no fake, or a call outside call(), is refused', async () => {
-    const s3 = new S3Client({ region: 'us-east-1' });
-    await assert.rejects(sendIn(makeWorld(), new ListObjectsV2Command({ Bucket: 'b' }), s3), /no fake for S3Client/);
+    const raw = new DynamoDBClient({ region: 'us-east-1' });
+    await assert.rejects(sendIn(makeWorld(), new ListTablesCommand({}), raw), /no fake for DynamoDBClient/);
     await assert.rejects(ddb.send(new ScanCommand({ TableName })), /outside call\(\)/);
   });
 
   await check('call() rejects on something unsupported even though api.js answers 500', async () => {
-    const api = makeApi({ users: [admin] });
-    await muted(() => assert.rejects(api.call('GET /fleet/releases', { as: admin.email }), /no fake for S3Client/));
+    process.env.OTA_BUCKET = 'another-bucket';
+    let api;
+    try { api = makeApi({ users: [admin] }); } finally { process.env.OTA_BUCKET = OTA_BUCKET; }
+    await muted(() => assert.rejects(api.call('GET /fleet/releases', { as: admin.email }), /unknown bucket another-bucket/));
+  });
+
+  await check('S3: lists keys and common prefixes, and refuses anything else', async () => {
+    const world = makeWorld({ s3Keys: ['releases/1.2.9/b', 'releases/1.2.9/a', 'releases/1.2.10/a', 'releases/latest.json', 'x'] });
+    const s3 = new S3Client({ region: 'us-east-1' });
+    const list = (input) => sendIn(world, new ListObjectsV2Command({ Bucket: OTA_BUCKET, ...input }), s3);
+    assert.deepStrictEqual(await list({ Prefix: 'releases/', Delimiter: '/' }), {
+      KeyCount: 3,
+      IsTruncated: false,
+      Contents: [{ Key: 'releases/latest.json' }],
+      CommonPrefixes: [{ Prefix: 'releases/1.2.10/' }, { Prefix: 'releases/1.2.9/' }],
+    });
+    assert.equal((await list({})).KeyCount, 5);
+    assert.deepStrictEqual(await list({ Prefix: 'none/' }), { KeyCount: 0, IsTruncated: false });
+    await assert.rejects(list({ MaxKeys: 1 }), /does not support MaxKeys/);
+    await assert.rejects(sendIn(world, new HeadObjectCommand({ Bucket: OTA_BUCKET, Key: 'x' }), s3), /no fake for S3Client/);
   });
 
   await check('InfluxDB: anything but collectRows(query) is refused', async () => {
@@ -816,8 +865,8 @@ async function selfCheck() {
 
   await check('two APIs side by side share nothing', async () => {
     const email = 'a@x.com';
-    const one = makeApi({ users: [{ email, role: 'eu', email_alerts: true }], influxRows: () => [{ _value: 'A1' }] });
-    const two = makeApi({ users: [{ email, role: 'eu' }] });
+    const one = makeApi({ users: [{ email, role: 'admin', email_alerts: true }], influxRows: () => [{ _value: 'A1' }] });
+    const two = makeApi({ users: [{ email, role: 'admin' }] });
     two.failDdb(TABLES.maintenance);
     const alerts = (api) => api.call('GET /fleet/me/alerts', { as: email });
     const [a, b] = await Promise.all([alerts(one), alerts(two)]);
