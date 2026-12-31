@@ -385,7 +385,7 @@ describe('a save still in flight when the unit changes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save record' }))
     await pick('A')
     expect(screen.getByLabelText('Notes').disabled).toBe(true)   // nothing typed now could be lost
-    finish(d)
+    await act(async () => finish(d))
     await settle()
     expect(h.api.addMaintenance.mock.calls[0][0].unit).toBe('B')
     expect(screen.queryByRole('status')).toBeNull()
@@ -426,7 +426,7 @@ describe('a save still in flight when the unit changes', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button').at(-1))
     await settle()
     await pick('A')
-    finish(d)
+    await act(async () => finish(d))
     await settle()
     expect(h.api.setConfig.mock.calls.map(([unit]) => unit)).toEqual(['B'])
     expect(screen.queryByRole('status')).toBeNull()
@@ -468,15 +468,15 @@ describe('Maintenance: the form around a save', () => {
     let fail
     await save(new Promise((_r, reject) => { fail = reject }))
     expect(cancel().disabled).toBe(true)
-    fail(new Error('boom'))
-    await settle()
+    await act(async () => fail(new Error('boom')))
     expect(cancel().disabled).toBe(false)
     expect(fields().map((f) => f.value)).toEqual(['repair', 'R. Holt', 'belt'])
   })
 
   it('a saved record leaves its technician for the next one', async () => {
-    await save(new Promise((resolve) => { setTimeout(resolve, 1) }))
-    await settle()
+    let done
+    await save(new Promise((resolve) => { done = resolve }))
+    await act(async () => done({}))
     add()
     expect(fields().map((f) => f.value)).toEqual(['inspection', 'R. Holt', ''])
   })
