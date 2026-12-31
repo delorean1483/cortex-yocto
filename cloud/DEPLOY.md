@@ -160,6 +160,10 @@ terraform apply tfplan &&
 cd ../..
 ```
 
+If the plan changed `email_configuration`, do the after-apply checks in
+[section 5](#5-account-emails-through-ses) now. A day or so later, check the
+keep-awake call (section 3).
+
 **Step 3. Lambdas.** Note each `CodeSha256`, deploy all three, and check that
 each one changed.
 
@@ -350,8 +354,9 @@ that `terraform output ses_dkim_records` lists (run it in `cloud/terraform`) in
 the domain's DNS, then check again.
 
 To carry on without waiting for either, set `alert_from` to empty, plan again and
-apply that. Account emails then come from Cognito's built-in sender. It also puts
-alerts on the SNS topic, even if they go through SES today.
+apply that, and skip the rest of this section. Account emails then come from
+Cognito's built-in sender. Alerts go to the SNS topic, so only `alert_email` gets
+them: people who turned on **Email alerts** get none until `alert_from` is set.
 
 The plan must show the user pool as **updated in place**. The first time, Cognito
 creates a service-linked role to send with, so whoever applies needs
