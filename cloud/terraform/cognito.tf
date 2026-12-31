@@ -76,7 +76,7 @@ resource "aws_cognito_user_pool_client" "dashboard" {
 
   prevent_user_existence_errors = "ENABLED"
 
-  # The only attribute a signed-in person can change through this client. Email
-  # is the key to their users-table record, so it is left to admins.
+  # A signed-in person can change only their name through this client; admins
+  # manage the rest.
   write_attributes = ["name"]
 }
