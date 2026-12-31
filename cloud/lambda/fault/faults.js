@@ -8,6 +8,7 @@ const { DynamoDBDocumentClient, GetCommand, ScanCommand } = require('@aws-sdk/li
 const { InfluxDB, Point, flux }                       = require('@influxdata/influxdb-client');
 const { sendAlert, sesEmailInput }                    = require('./alert-mail');
 const { handleFault }                                 = require('./fault-alert');
+const { alertReads }                                  = require('./alert-reads');
 const { AWS_CLIENT_OPTS }                             = require('./net-limits');
 
 const REGION     = process.env.AWS_REGION || 'us-east-1';
@@ -30,24 +31,7 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION, ...
 // Delivery for alert-mail.js: SNS topic until ALERT_FROM is set, then SES to
 // every users-table item with email_alerts = true that can see the unit.
 const mailIo = {
-  scanUsers: async () => {
-    const items = [];
-    let ExclusiveStartKey;
-    do {
-      const page = await ddb.send(new ScanCommand({
-        TableName: USERS_TABLE, ExclusiveStartKey,
-        ProjectionExpression: '#e, #a, #r, #f, #u',
-        ExpressionAttributeNames: { '#e': 'email', '#a': 'email_alerts', '#r': 'role', '#f': 'fleet_id', '#u': 'units' },
-      }));
-      items.push(...(page.Items || []));
-      ExclusiveStartKey = page.LastEvaluatedKey;
-    } while (ExclusiveStartKey);
-    return items;
-  },
-  unitFleet: async (unit) => {
-    const { Item } = await ddb.send(new GetCommand({ TableName: UNITS_TABLE, Key: { unit }, ConsistentRead: true }));
-    return Item?.fleet_id ?? null;
-  },
+  ...alertReads({ ddb, ScanCommand, GetCommand, usersTable: USERS_TABLE, unitsTable: UNITS_TABLE }),
   sendEmail: (m) => ses.send(new SendEmailCommand(sesEmailInput(m))),
   publish: ({ subject, text }) => sns.send(new PublishCommand({
     TopicArn: process.env.SNS_TOPIC_ARN, Subject: subject, Message: text,
