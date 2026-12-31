@@ -9,7 +9,7 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
   const command = useCommand()
   const { data: rel, isLoading, error } = useReleases()
   const { allowed, reason } = useCan('ota')
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useState(null) // the unit being confirmed
   const [sent, setSent] = useState(false)
   const [target, setTarget] = useState('')
 
@@ -36,13 +36,13 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
     : !target ? 'No release selected.' : ''
 
   const run = () => command.mutate(
-    { unit, body: { firmware_target: target } },
-    { onSuccess: () => setSent(true), onSettled: () => setConfirm(false) },
+    { unit: confirm, body: { firmware_target: target } },
+    { onSuccess: () => setSent(true), onSettled: () => setConfirm(null) },
   )
 
   // ── APU (STM32) controller firmware, flashed over RS-485 ──────────────────
   const { allowed: apuAllowed, reason: apuReason } = useCan('apu_ota')
-  const [apuConfirm, setApuConfirm] = useState(false)
+  const [apuConfirm, setApuConfirm] = useState(null) // same, for the APU flash
   const [apuSent, setApuSent] = useState(false)
 
   const apuCurrent = apuVersionLabel(tele?.apu_fw_version)
@@ -65,8 +65,8 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
   // dead at runtime until the backend accepts `apu_firmware_target` (scope
   // Phase 2) and the agent acts on it (Phase 1); Phase 2 finalises the payload.
   const runApu = () => command.mutate(
-    { unit, body: { apu_firmware_target: apuBundled } },
-    { onSuccess: () => setApuSent(true), onSettled: () => setApuConfirm(false) },
+    { unit: apuConfirm, body: { apu_firmware_target: apuBundled } },
+    { onSuccess: () => setApuSent(true), onSettled: () => setApuConfirm(null) },
   )
 
   return (
@@ -108,7 +108,7 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
               style={{ fontSize: 12, padding: '4px 8px', border: '0.5px solid var(--color-border-secondary)', borderRadius: 6, background: 'var(--color-background-secondary)', color: 'var(--color-text-primary)' }}>
               {releases.map((v) => <option key={v} value={v}>{v}{v === latest ? ' (latest)' : ''}</option>)}
             </select>
-            <button className="btn btn-primary" disabled={disabled} onClick={() => setConfirm(true)}>
+            <button className="btn btn-primary" disabled={disabled} onClick={() => setConfirm(unit)}>
               Push OTA update
             </button>
           </div>
@@ -147,7 +147,7 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
                  title={apuDisabled ? apuDisabledReason : undefined}>
-              <button className="btn btn-primary" disabled={apuDisabled} onClick={() => setApuConfirm(true)}>
+              <button className="btn btn-primary" disabled={apuDisabled} onClick={() => setApuConfirm(unit)}>
                 Flash APU firmware
               </button>
             </div>
@@ -175,23 +175,23 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
       </div>
 
       <ConfirmDialog
-        open={confirm}
+        open={!!confirm}
         title="Push firmware update"
-        body={`Push firmware ${target} to ${unit}? The unit will download the bundle and reboot.`}
+        body={`Push firmware ${target} to ${confirm}? The unit will download the bundle and reboot.`}
         confirmLabel="Push update"
         pending={command.isPending}
         onConfirm={run}
-        onCancel={() => setConfirm(false)}
+        onCancel={() => setConfirm(null)}
       />
 
       <ConfirmDialog
-        open={apuConfirm}
+        open={!!apuConfirm}
         title="Flash APU controller firmware"
-        body={`Flash APU firmware ${apuBundled} to ${unit}? The APU controller MUST be OFF — it will be briefly unavailable while the microcontroller reflashes over RS-485. A failed flash auto-reverts to the current slot.`}
+        body={`Flash APU firmware ${apuBundled} to ${apuConfirm}? The APU controller MUST be OFF — it will be briefly unavailable while the microcontroller reflashes over RS-485. A failed flash auto-reverts to the current slot.`}
         confirmLabel="Flash APU firmware"
         pending={command.isPending}
         onConfirm={runApu}
-        onCancel={() => setApuConfirm(false)}
+        onCancel={() => setApuConfirm(null)}
       />
     </>
   )

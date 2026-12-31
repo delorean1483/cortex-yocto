@@ -13,7 +13,7 @@ import { apuSilent } from '../../api/contract.js'
 export default function ApuControls({ tele, unit, isDemo, offline = false, stacked = false, extra = null }) {
   const command = useCommand()
   const { allowed, reason } = useCan('apu')
-  const [confirm, setConfirm] = useState(null)
+  const [confirm, setConfirm] = useState(null) // { unit, title, body, cmd, danger }
 
   const disabled = !allowed || isDemo
   const disabledReason = isDemo ? 'Demo units can’t be controlled. Actions are shown for reference.' : reason
@@ -23,8 +23,8 @@ export default function ApuControls({ tele, unit, isDemo, offline = false, stack
   // guard keys on the reported mode, not a single running flag.
   const mode = tele && tele.mode
 
-  const ask = (title, body, cmd, danger) => setConfirm({ title, body, cmd, danger })
-  const run = () => command.mutate({ unit, body: confirm.cmd }, { onSettled: () => setConfirm(null) })
+  const ask = (title, body, cmd, danger) => setConfirm({ unit, title, body, cmd, danger })
+  const run = () => command.mutate({ unit: confirm.unit, body: confirm.cmd }, { onSettled: () => setConfirm(null) })
 
   const note = disabled ? disabledReason
     : offline && apuSilent(tele) ? 'The APU is not answering — starting is unavailable until it does. Stop can still be queued.'

@@ -26,8 +26,14 @@ const TABS = [
   { id: 'history', label: 'History' },
 ]
 
+// One instance per unit: dialogs, drafts and sent states belong to the unit they
+// were opened for, and end with it.
 export default function UnitDetailPage() {
   const { id } = useParams()
+  return <UnitDetail key={id} id={id} />
+}
+
+function UnitDetail({ id }) {
   const [params, setParams] = useSearchParams()
   const wanted = params.get('tab')
   const tab = TABS.some((t) => t.id === wanted) ? wanted : 'overview'

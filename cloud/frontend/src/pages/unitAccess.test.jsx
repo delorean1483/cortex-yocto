@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
 import { render, screen, act, fireEvent, within } from '@testing-library/react'
-import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 
 // Every page that lists units, against the real hooks and a fake API: what each
 // shows when the list is empty, loading, failed, or without the selected unit.
-const h = vi.hoisted(() => ({ role: 'admin', selected: null, api: {} }))
+const h = vi.hoisted(() => ({ role: 'admin', selected: null, api: {}, go: null }))
 vi.mock('../api/client.js', () => ({ api: h.api }))
 vi.mock('../contexts/AuthContext.jsx', async () => {
   const { createContext, useContext } = await import('react')
@@ -51,11 +51,17 @@ function Auth({ children }) {
   )
 }
 
+function Nav() {
+  h.go = useNavigate()
+  return null
+}
+
 async function open(Page, entry = '/') {
   render(
     <QueryClientProvider client={createQueryClient()}>
       <Auth>
         <MemoryRouter initialEntries={[entry]}>
+          <Nav />
           <Routes>
             <Route path="/units/:id" element={<Page />} />
             <Route path="*" element={<Page />} />
@@ -82,6 +88,7 @@ beforeEach(() => {
     getReleases: vi.fn(async () => ({ releases: [] })),
     addMaintenance: vi.fn(async () => ({})),
     setConfig: vi.fn(async () => ({})),
+    sendCommand: vi.fn(async () => ({})),
   })
   return () => vi.useRealTimers()
 })
@@ -269,4 +276,66 @@ describe('UnitDetailPage: a unit the person cannot see', () => {
     await settle(31000)
     expect(h.api.getLatest.mock.calls.length).toBeGreaterThan(1)
   })
+})
+
+describe('UnitDetailPage: going from one unit to another', () => {
+  beforeEach(() => {
+    h.api.getLatest.mockImplementation(async () => ({ link: null, latest: {
+      ts: Date.now(), batt_v: 12.6, error_n: 0, mode: 'off', engine_status: 'off',
+      heater_present: true, heater_state: 'off', heater_comms_ok: true, heater_target_level: 3,
+      apu_fw_version: 10104, apu_bundled_fw_version: 10105,
+    } }))
+    h.api.getReleases.mockResolvedValue({ releases: ['1.2.84'], latest: '1.2.84' })
+  })
+  const back = async () => { act(() => h.go(-1)); await settle() }
+  const ACTIONS = [
+    ['remote', 'Start climate', 'Send'],
+    ['remote', 'Stop APU', 'Send'],
+    ['heater', 'Turn on', 'Send'],
+    ['overview', 'Start climate', 'Send'],
+    ['overview', 'Turn heater on', 'Send'],
+    ['firmware', 'Push OTA update', 'Push update'],
+    ['firmware', 'Flash APU firmware', 'Flash APU firmware'],
+  ]
+  const ask = async (tab, action) => {
+    // A first, so its data is already there on the way back.
+    await open(UnitDetailPage, `/units/A?tab=${tab}`)
+    act(() => h.go(`/units/B?tab=${tab}`))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(screen.getByRole('dialog').textContent).toMatch(/\bB\b/)
+  }
+
+  it.each(ACTIONS)('%s, %s: the open dialog closes and nothing is sent', async (tab, action) => {
+    await ask(tab, action)
+    await back()
+    expect(document.querySelector('.unit-id').textContent).toBe('A')
+    expect(screen.getByRole('button', { name: action })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(h.api.sendCommand).not.toHaveBeenCalled()
+  })
+
+  it.each(ACTIONS)('%s, %s: a send still in flight leaves nothing on the next unit', async (tab, action, confirm) => {
+    let answer
+    h.api.sendCommand.mockReturnValue(new Promise((r) => { answer = r }))
+    await ask(tab, action)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: confirm }))
+    await settle()
+    await back()
+    answer({})
+    await settle()
+    expect(h.api.sendCommand.mock.calls.map(([unit]) => unit)).toEqual(['B'])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByText(/queued|Pending|Applied/)).toBeNull()
+  })
+
+  it.each([['heater', 'Turn on', 'Send', /Pending/], ['firmware', 'Push OTA update', 'Push update', /OTA queued/]])(
+    '%s: the sent state stays with its unit', async (tab, action, confirm, state) => {
+      await ask(tab, action)
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: confirm }))
+      await settle()
+      expect(screen.getByText(state)).toBeTruthy()
+      await back()
+      expect(screen.queryByText(state)).toBeNull()
+    })
 })

@@ -18,7 +18,7 @@ export default function HeaterTab({ tele, unit, isDemo }) {
   const command = useCommand()
   const { data: shadow } = useShadow(unit)
   const { allowed, reason } = useCan('heater')
-  const [confirm, setConfirm] = useState(null) // { title, body, cmd }
+  const [confirm, setConfirm] = useState(null) // { unit, title, body, cmd }
   const [level, setLevel] = useState(tele?.heater_target_level || 3)
   const [setpoint, setSetpoint] = useState(tele?.heater_setpoint_f || 72)
 
@@ -54,9 +54,9 @@ export default function HeaterTab({ tele, unit, isDemo }) {
   const disabledReason = isDemo ? 'Demo units cannot be controlled.' : reason
   const showPending = pending || heaterDesiredPending(shadow)
 
-  const ask = (title, body, cmd) => setConfirm({ title, body, cmd })
+  const ask = (title, body, cmd) => setConfirm({ unit, title, body, cmd })
   const run = () => {
-    command.mutate({ unit, body: confirm.cmd }, {
+    command.mutate({ unit: confirm.unit, body: confirm.cmd }, {
       onSuccess: () => { setBaseSeq(seq); setPending(true); setApplied(false) },
       onSettled: () => setConfirm(null),
     })
