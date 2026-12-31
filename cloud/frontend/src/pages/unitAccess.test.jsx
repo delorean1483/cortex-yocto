@@ -376,19 +376,33 @@ describe('a save still in flight when the unit changes', () => {
     h.api.getShadow.mockResolvedValue({ reported: { poll_interval_s: 10, firmware_version: '1.2.84' } })
   })
 
-  it.each(OUTCOMES)('Maintenance, %s: is not shown for the new unit, whose draft stays', async (_name, finish) => {
+  // Saved: the draft is used up, so it can't be logged on both units.
+  it.each([[...OUTCOMES[0], ''], [...OUTCOMES[1], 'belt']])('Maintenance, %s: is not shown for the new unit, whose form stays open', async (_name, finish, notes) => {
     const d = hold('addMaintenance')
     await open(MaintenancePage)
     fireEvent.click(screen.getByRole('button', { name: /Add record/ }))
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'belt' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save record' }))
     await pick('A')
+    expect(screen.getByLabelText('Notes').disabled).toBe(true)   // nothing typed now could be lost
     finish(d)
     await settle()
     expect(h.api.addMaintenance.mock.calls[0][0].unit).toBe('B')
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByText('New maintenance record · A')).toBeTruthy()
-    expect(screen.getByLabelText('Notes').value).toBe('belt')
+    expect(screen.getByLabelText('Notes').value).toBe(notes)
+    expect(screen.getByLabelText('Notes').disabled).toBe(false)
+  })
+
+  it('Maintenance: Cancel clears the draft', async () => {
+    await open(MaintenancePage)
+    const add = () => fireEvent.click(screen.getByRole('button', { name: /Add record/ }))
+    const fields = () => [screen.getByRole('combobox', { name: 'Type' }), screen.getByLabelText(/Technician/), screen.getByLabelText('Notes')]
+    add()
+    fields().forEach((f, i) => fireEvent.change(f, { target: { value: ['repair', 'R. Holt', 'belt'][i] } }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    add()
+    expect(fields().map((f) => f.value)).toEqual(['inspection', '', ''])
   })
 
   it('Maintenance: a result already shown goes with its unit', async () => {

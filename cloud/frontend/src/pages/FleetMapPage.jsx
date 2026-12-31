@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { IconInfoCircle, IconMapPin, IconMapPinOff } from '@tabler/icons-react'
 import {
@@ -58,9 +58,13 @@ export default function FleetMapPage() {
   const [selected, setSelected] = useState(null)
   const [focus, setFocus] = useState(null) // { unit, n }: each request pans the map, even to the selected unit
   const focusUnit = (unit) => { setSelected(unit); setFocus((f) => ({ unit, n: (f?.n || 0) + 1 })) }
-  const [editing, setEditing] = useState(null) // { unit, lat, lon, label, errors, apiError }
-  const [removing, setRemoving] = useState(null)
-  const [syncWarn, setSyncWarn] = useState('') // location saved but not delivered to the unit
+  const [editing, setEditing] = useState(null) // { id, unit, lat, lon, label, errors, apiError }
+  // The form open now; a save's result applies only to the form it came from.
+  const formId = useRef(0)
+  const openForm = useRef(null)
+  openForm.current = editing?.id ?? null
+  const [removing, setRemoving] = useState(null) // { unit, body } as when it opened
+  const [syncWarn, setSyncWarn] = useState(null) // { unit, text }: location saved but not delivered to the unit
 
   const locByUnit = Object.fromEntries((locations || []).map((l) => [l.unit, l]))
   const rows = list.map((u) => ({
@@ -83,6 +87,7 @@ export default function FleetMapPage() {
   }))
 
   const startEdit = (r) => setEditing({
+    id: ++formId.current,
     unit: r.u.unit,
     lat: r.location ? round(r.location.lat) : '',
     lon: r.location ? round(r.location.lon) : '',
@@ -90,18 +95,25 @@ export default function FleetMapPage() {
     errors: {},
     apiError: '',
   })
+  const askRemove = (unit) => setRemoving({
+    unit,
+    body: list.some((u) => u.unit === unit)
+      ? 'The unit will move to Not placed yet. You can set a new location any time.'
+      : 'The saved location for this unit will be deleted.',
+  })
   const onPick = (lat, lon) => setEditing((e) => (e ? { ...e, lat: round(lat), lon: round(lon), errors: {} } : e))
   const save = () => {
     const v = validateLatLon(editing.lat, editing.lon, editing.label)
     if (!v.ok) { setEditing({ ...editing, errors: v.errors }); return }
-    setLoc.mutate({ unit: editing.unit, ...v.value }, {
+    const { id, unit } = editing
+    setLoc.mutate({ unit, ...v.value }, {
       onSuccess: (res) => {
-        setSyncWarn(res?.unit_synced === false
-          ? `${editing.unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.`
-          : '')
-        focusUnit(editing.unit); setEditing(null)
+        setSyncWarn((w) => (res?.unit_synced === false
+          ? { unit, text: `${unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.` }
+          : w?.unit === unit ? null : w))
+        if (openForm.current === id) { focusUnit(unit); setEditing(null) }
       },
-      onError: (e) => setEditing((cur) => cur && { ...cur, apiError: e.message }),
+      onError: (e) => setEditing((cur) => (cur?.id === id ? { ...cur, apiError: e.message } : cur)),
     })
   }
 
@@ -117,8 +129,8 @@ export default function FleetMapPage() {
     <>
       {syncWarn && (
         <div className="notice" role="status" style={{ color: 'var(--warn)' }}>
-          {syncWarn}
-          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setSyncWarn('')}>Dismiss</button>
+          {syncWarn.text}
+          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setSyncWarn(null)}>Dismiss</button>
         </div>
       )}
 
@@ -196,7 +208,7 @@ export default function FleetMapPage() {
             <section className="panel" aria-label="On the map">
               <h2 className="map-side-h">On the map <span className="map-side-sub">· by status</span></h2>
               {placed.map((r) => (
-                <UnitRow key={r.u.unit} r={r} canEdit={canEdit} onShow={focusUnit} onEdit={startEdit} onRemove={setRemoving} />
+                <UnitRow key={r.u.unit} r={r} canEdit={canEdit} onShow={focusUnit} onEdit={startEdit} onRemove={askRemove} />
               ))}
             </section>
           )}
@@ -214,7 +226,7 @@ export default function FleetMapPage() {
                     {l.label && <div className="map-row-sub">{l.label}</div>}
                   </div>
                   {canEdit && (
-                    <button className="btn btn-sm btn-red" aria-label={`Remove location for ${l.unit}`} onClick={() => setRemoving(l.unit)}>
+                    <button className="btn btn-sm btn-red" aria-label={`Remove location for ${l.unit}`} onClick={() => askRemove(l.unit)}>
                       Remove
                     </button>
                   )}
@@ -234,14 +246,12 @@ export default function FleetMapPage() {
 
       <ConfirmDialog
         open={!!removing}
-        title={`Remove location for ${removing}?`}
-        body={list.some((u) => u.unit === removing)
-          ? 'The unit will move to Not placed yet. You can set a new location any time.'
-          : 'The saved location for this unit will be deleted.'}
+        title={`Remove location for ${removing?.unit}?`}
+        body={removing?.body}
         confirmLabel="Remove"
         danger
         pending={clearLoc.isPending}
-        onConfirm={() => clearLoc.mutate(removing, { onSettled: () => setRemoving(null) })}
+        onConfirm={() => clearLoc.mutate(removing.unit, { onSettled: () => setRemoving((cur) => (cur === removing ? null : cur)) })}
         onCancel={() => setRemoving(null)}
       />
     </>

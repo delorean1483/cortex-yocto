@@ -93,8 +93,8 @@ export default function MaintenancePage() {
       const done = { unit, ok: true, text: 'Record added.' }
       setMsg(done)
       setTimeout(() => setMsg(m => (m === done ? null : m)), 3000)
+      resetDraft()   // logged once, even if the form moved to another unit
       if (shownUnit.current === unit) {
-        setFNotes('')
         setFormUnit(null)
         setSaved(n => n + 1)
       }
@@ -139,19 +139,19 @@ export default function MaintenancePage() {
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
               <div className="field" style={{ minWidth: 200 }}>
                 <label htmlFor="rec-type">Type</label>
-                <select id="rec-type" className="control" value={fType} onChange={e => setFType(e.target.value)}>
+                <select id="rec-type" className="control" disabled={submitting} value={fType} onChange={e => setFType(e.target.value)}>
                   {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
               </div>
               <div className="field" style={{ flex: 1, minWidth: 200 }}>
                 <label htmlFor="rec-tech">Technician (optional)</label>
-                <input id="rec-tech" type="text" className="control" value={fTech}
+                <input id="rec-tech" type="text" className="control" disabled={submitting} value={fTech}
                   onChange={e => setFTech(e.target.value)} placeholder="Name or badge number" />
               </div>
             </div>
             <div className="field">
               <label htmlFor="rec-notes">Notes</label>
-              <textarea id="rec-notes" className="control" value={fNotes} onChange={e => setFNotes(e.target.value)}
+              <textarea id="rec-notes" className="control" disabled={submitting} value={fNotes} onChange={e => setFNotes(e.target.value)}
                 rows={3} placeholder="Describe the work performed" />
             </div>
             <div style={{ display: 'flex', gap: 10 }}>
@@ -159,7 +159,7 @@ export default function MaintenancePage() {
                 {submitting ? <IconLoader2 size={16} className="spin" aria-hidden="true" /> : <IconPlus size={16} aria-hidden="true" />}
                 Save record
               </button>
-              <button type="button" className="btn" onClick={() => setFormUnit(null)}>Cancel</button>
+              <button type="button" className="btn" onClick={() => { setFormUnit(null); resetDraft() }}>Cancel</button>
             </div>
           </form>
         </section>
