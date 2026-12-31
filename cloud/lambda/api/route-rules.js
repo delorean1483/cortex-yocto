@@ -24,6 +24,7 @@ const ROUTE_RULES = {
   'POST /fleet/units/{unit}/command':    { unit: 'path' },
   'PATCH /fleet/units/{unit}/location':  { unit: 'path' },
   'DELETE /fleet/units/{unit}/location': { unit: 'path' },
+  'PUT /fleet/units/{unit}/fleet':       { unit: 'path', roles: ['admin'] },
   'GET /fleet/shadow':                   { unit: 'query' },
   'POST /fleet/config':                  { unit: 'body' },
   'POST /fleet/maintenance':             { unit: 'body', roles: ['admin', 'fm', 'maint'] },
@@ -31,6 +32,8 @@ const ROUTE_RULES = {
   'GET /fleet/reports':   {},
   'GET /fleet/locations': {},
   'GET /fleet/releases':  {},
+  'GET /fleet/fleets':    { roles: ['admin'] },
+  'POST /fleet/fleets':   { roles: ['admin'] },
 
   'GET /fleet/users':                   { roles: ['admin', 'fm'] },
   'POST /fleet/users':                  { roles: ['admin'] },

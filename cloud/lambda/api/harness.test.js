@@ -812,8 +812,10 @@ async function selfCheck() {
     assert.equal((await api.call('POST /auth/login', { body: { email: 'b@x.com', password: 'p' } })).status, 200);
     undo();
     assert.equal((await remove()).status, 200);
-    api.failCognito('AdminDeleteUserCommand', 'UserNotFoundException');
-    assert.equal((await remove()).status, 404);
+    api.failCognito('AdminSetUserPasswordCommand', 'UserNotFoundException');
+    assert.equal((await api.call('POST /fleet/users/{email}/password', {
+      as: admin.email, path: { email: 'b@x.com' }, body: { password: 'p' },
+    })).status, 404);
     assert.throws(() => api.failCognito('AdminDeleteUser', 'X'), /unknown command/);
     assert.throws(() => api.failCognito('AdminDeleteUserCommand'), /error name/);
   });

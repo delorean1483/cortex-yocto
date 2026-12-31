@@ -161,6 +161,25 @@ resource "aws_apigatewayv2_route" "fleet_users_password" {
   target    = "integrations/${aws_apigatewayv2_integration.api.id}"
 }
 
+# Fleets, and which fleet a unit is in (admin)
+resource "aws_apigatewayv2_route" "fleet_fleets_list" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "GET /fleet/fleets"
+  target    = "integrations/${aws_apigatewayv2_integration.api.id}"
+}
+
+resource "aws_apigatewayv2_route" "fleet_fleets_create" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "POST /fleet/fleets"
+  target    = "integrations/${aws_apigatewayv2_integration.api.id}"
+}
+
+resource "aws_apigatewayv2_route" "fleet_unit_fleet_set" {
+  api_id    = aws_apigatewayv2_api.main.id
+  route_key = "PUT /fleet/units/{unit}/fleet"
+  target    = "integrations/${aws_apigatewayv2_integration.api.id}"
+}
+
 # The caller's own email-alerts preference (any role)
 resource "aws_apigatewayv2_route" "fleet_me_alerts_get" {
   api_id    = aws_apigatewayv2_api.main.id

@@ -107,13 +107,16 @@ async function muted(fn) {
     }
   });
 
-  await check('only the four sign-in routes are public, and user writes are for admins', () => {
+  await check('only the four sign-in routes are public; user writes and fleets are for admins', () => {
     assert.deepStrictEqual(RULES.filter(([, r]) => r.public).map(([k]) => k).sort(), [
       'POST /auth/forgot-password', 'POST /auth/login', 'POST /auth/refresh', 'POST /auth/reset-password',
     ]);
     for (const [routeKey, rule] of RULES.filter(([k]) => k.includes('/fleet/users'))) {
       assert.deepStrictEqual(rule.roles, isRead([routeKey]) ? ['admin', 'fm'] : ['admin'], routeKey);
     }
+    assert.deepStrictEqual(ROUTE_RULES['GET /fleet/fleets'], { roles: ['admin'] });
+    assert.deepStrictEqual(ROUTE_RULES['POST /fleet/fleets'], { roles: ['admin'] });
+    assert.deepStrictEqual(ROUTE_RULES['PUT /fleet/units/{unit}/fleet'], { unit: 'path', roles: ['admin'] });
     assert.deepStrictEqual(ROUTE_RULES['POST /fleet/maintenance'], { unit: 'body', roles: ['admin', 'fm', 'maint'] });
   });
 
@@ -382,7 +385,7 @@ async function muted(fn) {
   await check('demoting an admin takes effect at once, with the same token', async () => {
     const api = world();
     const create = (email) => api.call('POST /fleet/users', {
-      as: 'admin', body: { email, role: 'eu', password: 'Pw-123456789' },
+      as: 'admin', body: { email, role: 'admin', password: 'Pw-123456789' },
     });
     assert.equal((await create('one@x.com')).status, 201);
     api.db.put(TABLES.users, { email: 'admin', role: 'eu' });
