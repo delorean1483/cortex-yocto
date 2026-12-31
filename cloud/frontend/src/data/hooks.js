@@ -72,6 +72,9 @@ export function useShadow(unit) {
   })
 }
 
+// Changes. Each starts its re-reads without returning them: a returned promise
+// would keep the change pending until the last of them ends.
+
 export function useCommand() {
   const qc = useQueryClient()
   return useMutation({
@@ -97,7 +100,7 @@ export function useSetMyAlerts() {
     mutationFn: (on) => api.setMyAlerts(on),
     onSuccess: (data) => qc.setQueryData(['me', 'alerts'], data),
     // A failed save may still have landed (lost response): re-read it.
-    onError: () => qc.invalidateQueries({ queryKey: ['me', 'alerts'] }),
+    onError: () => { qc.invalidateQueries({ queryKey: ['me', 'alerts'] }) },
   })
 }
 
@@ -114,7 +117,7 @@ export function useSetLocation() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ unit, lat, lon, label }) => api.setLocation(unit, { lat, lon, label }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['locations'] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['locations'] }) },
   })
 }
 
@@ -122,7 +125,7 @@ export function useClearLocation() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (unit) => api.clearLocation(unit),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['locations'] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['locations'] }) },
   })
 }
 
@@ -152,7 +155,7 @@ export function useSetConfig() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ unit, config }) => api.setConfig(unit, config),
-    onSuccess: (_r, { unit }) => qc.invalidateQueries({ queryKey: ['shadow', unit] }),
+    onSuccess: (_r, { unit }) => { qc.invalidateQueries({ queryKey: ['shadow', unit] }) },
   })
 }
 
@@ -170,7 +173,7 @@ export function useCreateFleet() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ fleet_id, name }) => api.createFleet({ fleet_id, name }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['fleets'] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['fleets'] }) },
   })
 }
 
