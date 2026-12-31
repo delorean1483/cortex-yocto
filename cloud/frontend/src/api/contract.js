@@ -452,6 +452,12 @@ export function fleetLabel(u) {
   return u?.fleet_name || u?.fleet_id || null
 }
 
+// The API's answer for a unit the person can't see, real or not. Other 404s
+// and failures say nothing about access.
+export function isUnitNotFound(error) {
+  return error?.status === 404 && error.message === 'Unit not found'
+}
+
 // What to say when the signed-in person's unit list is empty. A role that isn't
 // known reads as an end user, as in the API.
 export function noUnitsText(role) {

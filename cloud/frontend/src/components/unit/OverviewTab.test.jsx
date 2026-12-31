@@ -172,7 +172,7 @@ describe('OverviewTab with no telemetry', () => {
     const onOpenTab = vi.fn()
     renderTab({ link: link(apu, ago) }, { onOpenTab })
     expect(within(banner()).getByRole('heading', { name: 'No recent data' })).toBeTruthy()
-    expect(within(banner()).getByText('Nothing has been received from this unit recently.')).toBeTruthy()
+    expect(within(banner()).getByText('No telemetry has been received from this unit recently.')).toBeTruthy()
     expect(screen.queryByText(/last ones received/)).toBeNull()
     fireEvent.click(within(banner()).getByRole('button', { name: 'View history' }))
     expect(onOpenTab).toHaveBeenCalledWith('history')

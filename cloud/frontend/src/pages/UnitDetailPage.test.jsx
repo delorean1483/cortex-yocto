@@ -18,6 +18,7 @@ const SNAP = {
 
 const live = vi.hoisted(() => ({ over: {} }))
 vi.mock('../data/hooks.js', () => ({
+  useUnits: () => ({ data: [{ unit: 'APU-1', demo: false, fleet_id: 'FLEET-001', fleet_name: 'Northbound Freight' }] }),
   useUnitLatest: () => ({ data: { ...SNAP, ...live.over } }),
   useTelemetrySeries: () => ({ data: [], isLoading: false }),
   useFaults: () => ({ data: [], isLoading: false }),
@@ -41,7 +42,7 @@ describe('UnitDetailPage', () => {
   it('renders the unit id and a status banner', () => {
     renderPage()
     expect(screen.getByRole('region', { name: 'Unit status' })).toBeTruthy()
-    expect(screen.getByText('Reported just now')).toBeTruthy()
+    expect(screen.getByText('Northbound Freight · Reported just now')).toBeTruthy()
   })
   it('has no Fleet back button and no h1 (the topbar breadcrumb carries it)', () => {
     renderPage()
@@ -55,7 +56,7 @@ describe('UnitDetailPage', () => {
     const head = container.querySelector('.unit-head')
     expect(head.textContent).toContain('APU-1')
     expect(head.querySelector('.badge.t-err').textContent).toBe('Fault')
-    expect(head.textContent).toContain('Reported just now')
+    expect(head.textContent).toContain('Northbound Freight · Reported just now')
   })
   it('renders all tab buttons', () => {
     renderPage()

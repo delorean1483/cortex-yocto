@@ -11,14 +11,29 @@ vi.mock('@tanstack/react-query', () => ({
 const api = vi.hoisted(() => ({ listFleets: vi.fn(), createFleet: vi.fn(), setUnitFleet: vi.fn() }))
 vi.mock('../api/client.js', () => ({ api }))
 
-import { useUnitLatest, useFleetLatest, useSetMyAlerts, useFleets, useCreateFleet, useSetUnitFleet,
+import { useUnitLatest, useFleetLatest, useShadow, useSetMyAlerts, useFleets, useCreateFleet, useSetUnitFleet,
          LATEST_POLL_MS } from './hooks.js'
 
 describe('useUnitLatest', () => {
   it('polls every 15s — each poll is an InfluxDB query per unit per open tab', () => {
     useUnitLatest('TRUCK-001')
     expect(LATEST_POLL_MS).toBe(15000)
-    expect(seen.at(-1).refetchInterval).toBe(15000)
+    expect(seen.at(-1).refetchInterval({ state: { error: null } })).toBe(15000)
+  })
+})
+
+describe('polling a unit the person can no longer see', () => {
+  const after = (status, message) => ({ state: { error: Object.assign(new Error(message), { status }) } })
+  it.each([
+    ['useUnitLatest', () => useUnitLatest('A')],
+    ['useFleetLatest', () => useFleetLatest(['A'])],
+    ['useShadow', () => useShadow('A')],
+  ])('%s stops after "Unit not found", not after other errors', (_name, use) => {
+    use()
+    const { refetchInterval } = seen.at(-1)
+    expect(refetchInterval(after(404, 'Unit not found'))).toBe(false)
+    expect(refetchInterval(after(500, 'boom'))).toBeGreaterThan(0)
+    expect(refetchInterval({ state: { error: null } })).toBeGreaterThan(0)
   })
 })
 

@@ -1,7 +1,9 @@
 import { Suspense, useState, useEffect } from 'react'
-import { useParams, useSearchParams } from 'react-router-dom'
-import { useUnitLatest } from '../data/hooks.js'
-import { unitView } from '../api/contract.js'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { IconAlertCircle } from '@tabler/icons-react'
+import { useUnits, useUnitLatest } from '../data/hooks.js'
+import { unitView, fleetLabel, isUnitNotFound } from '../api/contract.js'
+import EmptyState from '../components/EmptyState.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
 import OverviewTab from '../components/unit/OverviewTab.jsx'
 import HeaterTab from '../components/unit/HeaterTab.jsx'
@@ -34,7 +36,8 @@ export default function UnitDetailPage() {
     if (next === 'overview') p.delete('tab'); else p.set('tab', next)
     setParams(p, { replace: true })
   }
-  const { data: tele } = useUnitLatest(id)
+  const { data: tele, error } = useUnitLatest(id)
+  const { data: units } = useUnits()
   const isDemo = (id || '').startsWith('APU-DEMO-')
   const [now, setNow] = useState(() => Date.now())
   // "Reported 6s ago" and the offline cut-over need a moving clock.
@@ -42,7 +45,18 @@ export default function UnitDetailPage() {
     const t = setInterval(() => setNow(Date.now()), 5000)
     return () => clearInterval(t)
   }, [])
-  const view = tele ? unitView(tele, now) : null
+  // undefined: no answer yet; null: a unit that never reported (Offline).
+  const view = tele === undefined ? null : unitView(tele, now)
+  const about = [fleetLabel(units?.find((u) => u.unit === id)), tele && view.seen].filter(Boolean).join(' · ')
+
+  // Ahead of any data still held from when the person could see the unit.
+  if (isUnitNotFound(error)) {
+    return (
+      <div role="alert">
+        <EmptyState icon={IconAlertCircle} title="Unit not found" action={<Link to="/" className="btn">Dashboard</Link>} />
+      </div>
+    )
+  }
 
   return (
     <>
@@ -51,11 +65,7 @@ export default function UnitDetailPage() {
         <span className="unit-id">{id}</span>
         {view && <StatusBadge view={view} />}
         {isDemo && <span className="badge badge-sm t-off">demo</span>}
-        {view && (
-          <span className="unit-seen">
-            {tele.fleet_id ? `${tele.fleet_id} · ` : ''}{view.seen}
-          </span>
-        )}
+        {about && <span className="unit-seen">{about}</span>}
       </div>
 
       {/* Tab bar */}

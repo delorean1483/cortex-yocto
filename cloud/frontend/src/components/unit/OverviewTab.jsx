@@ -30,7 +30,7 @@ function bannerCopy(tele, view) {
   if (view.status === 'No APU data') return { title: view.headline,
     sub: `The unit is online but its APU controller is not answering. ${empty ? '' : 'Values below are the last ones received. '}Check the APU controller’s power and its cable to the unit.`,
     tab: ['history', 'View history'] }
-  if (empty) return { title: view.headline, sub: 'Nothing has been received from this unit recently.',
+  if (empty) return { title: view.headline, sub: 'No telemetry has been received from this unit recently.',
     tab: ['history', 'View history'] }
   if (view.stale) return { title: 'Offline: not reporting', sub: 'Values below are the last ones received.', tab: ['history', 'View history'] }
   if (view.tone === 'err') return { title: view.headline, sub: context, tab: ['history', 'View fault history'] }

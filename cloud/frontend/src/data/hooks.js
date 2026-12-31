@@ -1,6 +1,10 @@
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client.js'
-import { chronological, latestWithLink } from '../api/contract.js'
+import { chronological, latestWithLink, isUnitNotFound } from '../api/contract.js'
+
+// A polling option for one unit's data: off once the API says the person can't
+// see the unit. Opening a page that shows the unit asks again.
+const whileVisible = (value) => (query) => (isUnitNotFound(query.state.error) ? false : value)
 
 export function useUnits() {
   return useQuery({
@@ -24,8 +28,9 @@ export function useUnitLatest(unit) {
     queryKey: ['latest', unit],
     enabled: !!unit,
     queryFn: () => api.getLatest(unit),
-    refetchInterval: LATEST_POLL_MS,
-    refetchOnWindowFocus: true,
+    refetchInterval: whileVisible(LATEST_POLL_MS),
+    refetchOnWindowFocus: whileVisible(true),
+    refetchOnReconnect: whileVisible(true),
     select: latestWithLink,   // telemetry + the shadow's APU link (unitView)
   })
 }
@@ -62,7 +67,8 @@ export function useShadow(unit) {
     queryKey: ['shadow', unit],
     enabled: !!unit,
     queryFn: () => api.getShadow(unit),
-    refetchInterval: 8000,
+    refetchInterval: whileVisible(8000),
+    refetchOnReconnect: whileVisible(true),
   })
 }
 
@@ -127,7 +133,8 @@ export function useFleetLatest(units) {
     queries: (units || []).map((unit) => ({
       queryKey: ['latest', unit],
       queryFn: () => api.getLatest(unit),
-      refetchInterval: LATEST_POLL_MS,
+      refetchInterval: whileVisible(LATEST_POLL_MS),
+      refetchOnReconnect: whileVisible(true),
       select: latestWithLink,
     })),
   })

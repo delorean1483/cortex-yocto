@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { IconClockHour4, IconPower, IconInfoCircle, IconAlertTriangle } from '@tabler/icons-react'
-import { useUnits, useShadow, useUnitLatest, useSetConfig } from '../data/hooks.js'
-import { useAuth } from '../contexts/AuthContext.jsx'
+import { useShadow, useUnitLatest, useSetConfig } from '../data/hooks.js'
+import { useSelectedUnit } from '../data/useSelectedUnit.js'
 import { useCan } from '../components/RoleGate.jsx'
 import { unitView, apuVersionLabel } from '../api/contract.js'
 import { INTERVAL_CHOICES, intervalStatus, supportsRemoteReboot, REBOOT_MIN_FW } from '../api/settings.js'
 import UnitPicker from '../components/UnitPicker.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
 
 const STATUS_BADGE = {
@@ -25,12 +26,8 @@ function Row({ label, children }) {
 }
 
 export default function SystemConfigPage() {
-  const { selectedUnit, setSelectedUnit } = useAuth()
+  const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
   const navigate = useNavigate()
-  const { data: units } = useUnits()
-  const list = units || []
-  const unit = selectedUnit || list[0]?.unit || null
-  useEffect(() => { if (!selectedUnit && list[0]) setSelectedUnit(list[0].unit) }, [selectedUnit, list.length])
 
   const { data: shadow } = useShadow(unit)
   const { data: tele } = useUnitLatest(unit)
@@ -47,7 +44,11 @@ export default function SystemConfigPage() {
   const [msg, setMsg] = useState(null)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t) }, [])
-  useEffect(() => { setChoice(null); setRequest(null); setMsg(null) }, [unit])
+  // Open confirmations close too: they are about the unit they were opened for.
+  useEffect(() => {
+    setChoice(null); setRequest(null); setMsg(null)
+    setConfirmInterval(false); setConfirmReboot(false)
+  }, [unit])
 
   const status = intervalStatus({ reported, requested: request?.value ?? null, sentAt: request?.sentAt ?? null, now })
   const selectedChoice = choice ?? (INTERVAL_CHOICES.includes(Number(reported)) ? Number(reported) : null)
@@ -75,10 +76,12 @@ export default function SystemConfigPage() {
   const imageFw = shadow?.reported?.firmware_version
   const rebootOk = supportsRemoteReboot(imageFw)
 
+  if (unitsError || empty) return <NoUnits error={unitsError} />
+
   return (
     <>
       <div className="toolbar">
-        <UnitPicker units={list} value={unit} onChange={setSelectedUnit} />
+        <UnitPicker units={units} value={unit} onChange={setUnit} />
         <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>Settings apply to one unit at a time.</span>
       </div>
 

@@ -7,6 +7,7 @@ import {
 import { unitView } from '../api/contract.js'
 import { validateLatLon, orderMapRows, orphanLocations, LABEL_MAX } from '../api/locations.js'
 import { useCan } from '../components/RoleGate.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
 import FleetMap from '../components/map/FleetMap.jsx'
 
@@ -43,7 +44,7 @@ function UnitRow({ r, canEdit, onShow, onEdit, onRemove }) {
 
 export default function FleetMapPage() {
   const navigate = useNavigate()
-  const { data: units, isLoading: unitsLoading } = useUnits()
+  const { data: units, error: unitsError } = useUnits()
   const { data: locations, error: locError, refetch } = useLocations()
   const setLoc = useSetLocation()
   const clearLoc = useClearLocation()
@@ -69,7 +70,7 @@ export default function FleetMapPage() {
     location: locByUnit[u.unit],
   }))
   const { placed, unplaced } = orderMapRows(rows)
-  const orphans = orphanLocations(locations, list.map((u) => u.unit))
+  const orphans = units ? orphanLocations(locations, list.map((u) => u.unit)) : []
   const pins = placed.map((r) => ({
     unit: r.u.unit,
     lat: r.location.lat,
@@ -222,7 +223,7 @@ export default function FleetMapPage() {
             </section>
           )}
 
-          {!unitsLoading && list.length === 0 && <div className="notice">No units yet.</div>}
+          {units ? list.length === 0 && <NoUnits /> : unitsError && <NoUnits error={unitsError} />}
 
           <p className="map-note">
             <IconInfoCircle size={16} aria-hidden="true" />

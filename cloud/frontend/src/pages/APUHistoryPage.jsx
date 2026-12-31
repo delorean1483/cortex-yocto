@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react'
 import { api } from '../api/client.js'
-import { useAuth } from '../contexts/AuthContext.jsx'
+import { useSelectedUnit } from '../data/useSelectedUnit.js'
 import { useNavigate } from 'react-router-dom'
 import UnitPicker from '../components/UnitPicker.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import { faultInfo, faultStateView, rangeLabel, shortWhen } from '../api/contract.js'
 
 const RANGES = [
@@ -12,39 +13,29 @@ const RANGES = [
 ]
 
 export default function APUHistoryPage() {
-  const { selectedUnit, setSelectedUnit } = useAuth()
+  const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
   const navigate = useNavigate()
-  const [units, setUnits]   = useState([])
   const [faults, setFaults] = useState(null)
   const [tele, setTele]     = useState(null)
   // 24 h by default: a 30-day telemetry scan is heavy on InfluxDB, so it's opt-in.
   const [range, setRange]   = useState('-1d')
   const [error, setError]   = useState('')
 
-  useEffect(() => {
-    api.listUnits().then(d => {
-      const list = d.units || []
-      setUnits(list)
-      // list items are { unit, demo } objects — select the unit id string.
-      if (!selectedUnit && list.length > 0) setSelectedUnit(list[0].unit)
-    }).catch(() => {})
-  }, [])
-
   // Faults and telemetry load independently: the 30-day telemetry scan can be
   // slow, and it must not hold the fault log on skeletons. `live` drops
   // responses from a previous unit/range selection.
   useEffect(() => {
-    if (!selectedUnit) return
+    if (!unit) return
     let live = true
     setFaults(null); setTele(null); setError('')
-    api.getFaults(selectedUnit, { start: range, limit: '100' })
+    api.getFaults(unit, { start: range, limit: '100' })
       .then(fd => { if (live) setFaults(fd.faults || []) })
       .catch(err => { if (live) setError(err.message) })
-    api.getTelemetry(selectedUnit, { start: range, limit: '50' })
+    api.getTelemetry(unit, { start: range, limit: '50' })
       .then(td => { if (live) setTele(td.telemetry || []) })
       .catch(() => { if (live) setTele([]) })
     return () => { live = false }
-  }, [selectedUnit, range])
+  }, [unit, range])
 
   // Merge faults + telemetry state-change events into one timeline
   const events = faults ? faults.map(f => ({
@@ -55,10 +46,12 @@ export default function APUHistoryPage() {
     fault: f.fault,
   })).sort((a, b) => b.ts - a.ts) : []
 
+  if (unitsError || empty) return <NoUnits error={unitsError} />
+
   return (
     <>
       <div className="toolbar">
-        <UnitPicker units={units} value={selectedUnit} onChange={setSelectedUnit} />
+        <UnitPicker units={units} value={unit} onChange={setUnit} />
         <div className="seg" role="radiogroup" aria-label="Period">
           {RANGES.map((r) => (
             <label key={r.value}>
@@ -77,7 +70,7 @@ export default function APUHistoryPage() {
               ? `Fault events · ${events.length} in the ${rangeLabel(range).toLowerCase()}`
               : 'Fault events'}
           </span>
-          <span className="sec-sub">{selectedUnit || '—'} · {rangeLabel(range)}</span>
+          <span className="sec-sub">{unit || '—'} · {rangeLabel(range)}</span>
         </div>
 
         {error && <div className="notice" style={{ color: 'var(--err)' }}>⚠ {error}</div>}
@@ -87,7 +80,7 @@ export default function APUHistoryPage() {
         )}
 
         {faults && events.length === 0 && (
-          <div className="notice">No fault events recorded for {selectedUnit} in this time range.</div>
+          <div className="notice">No fault events recorded for {unit} in this time range.</div>
         )}
 
         {events.length > 0 && (
@@ -123,7 +116,7 @@ export default function APUHistoryPage() {
             <span className="sec-title">Latest readings</span>
             <span className="sec-sub">Newest {Math.min(tele.length, 20)}</span>
             <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto' }}
-              onClick={() => navigate('/units/' + encodeURIComponent(selectedUnit) + '?tab=telemetry')}>
+              onClick={() => navigate('/units/' + encodeURIComponent(unit) + '?tab=telemetry')}>
               Open Telemetry tab
             </button>
           </div>

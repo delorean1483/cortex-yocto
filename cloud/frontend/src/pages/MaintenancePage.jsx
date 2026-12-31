@@ -3,9 +3,11 @@ import { IconPlus, IconTool, IconLoader2 } from '@tabler/icons-react'
 import { api } from '../api/client.js'
 import { useAuth } from '../contexts/AuthContext.jsx'
 import UnitPicker from '../components/UnitPicker.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import EmptyState from '../components/EmptyState.jsx'
 import FilterChips from '../components/FilterChips.jsx'
 import { useUnitLatest } from '../data/hooks.js'
+import { useSelectedUnit } from '../data/useSelectedUnit.js'
 
 const TYPE_LABELS = {
   oil_change:  'Oil change',
@@ -39,14 +41,17 @@ function dateParts(r) {
 }
 
 export default function MaintenancePage() {
-  const { selectedUnit, setSelectedUnit, role } = useAuth()
-  const [units, setUnits]     = useState([])
+  const { role } = useAuth()
+  const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
   const [records, setRecords] = useState([])
   const [loading, setLoading] = useState(false)
-  const [showForm, setShowForm] = useState(false)
+  // The unit the open form is for: it never moves to a unit the person didn't pick.
+  const [formUnit, setFormUnit] = useState(null)
+  const showForm = !!unit && formUnit === unit
+  const [saved, setSaved]     = useState(0) // records added here; each one re-reads the list
   const [msg, setMsg]         = useState(null) // { ok, text }
   const [typeFilter, setTypeFilter] = useState('all')
-  const { data: latest } = useUnitLatest(selectedUnit)
+  const { data: latest } = useUnitLatest(unit)
 
   // Form state
   const [fType, setFType]         = useState('inspection')
@@ -56,41 +61,30 @@ export default function MaintenancePage() {
 
   const canAdd = ['admin', 'fm', 'maint'].includes(role)
 
+  // `live` drops responses for a unit that is no longer the one shown.
+  useEffect(() => { setRecords([]) }, [unit])
   useEffect(() => {
-    api.listUnits().then(d => {
-      const list = d.units || []
-      setUnits(list)
-      // list items are { unit, demo } objects — select the unit id string.
-      if (!selectedUnit && list.length > 0) setSelectedUnit(list[0].unit)
-    }).catch(() => {})
-  }, [])
-
-  useEffect(() => {
-    if (!selectedUnit) return
-    fetchRecords()
-  }, [selectedUnit])
-
-  async function fetchRecords() {
-    if (!selectedUnit) return
+    if (!unit) return
+    let live = true
     setLoading(true)
-    try {
-      const d = await api.getMaintenance(selectedUnit, { limit: '50' })
-      setRecords(d.records || [])
-    } catch { /* ignore */ }
-    finally { setLoading(false) }
-  }
+    api.getMaintenance(unit, { limit: '50' })
+      .then(d => { if (live) setRecords(d.records || []) })
+      .catch(() => {})
+      .finally(() => { if (live) setLoading(false) })
+    return () => { live = false }
+  }, [unit, saved])
 
   async function handleSubmit(e) {
     e.preventDefault()
-    if (!selectedUnit) return
+    if (!unit) return
     setSubmitting(true)
     setMsg(null)
     try {
-      await api.addMaintenance({ unit: selectedUnit, type: fType, notes: fNotes, technician: fTech || undefined })
+      await api.addMaintenance({ unit, type: fType, notes: fNotes, technician: fTech || undefined })
       setMsg({ ok: true, text: 'Record added.' })
       setFNotes('')
-      setShowForm(false)
-      fetchRecords()
+      setFormUnit(null)
+      setSaved(n => n + 1)
       setTimeout(() => setMsg(null), 3000)
     } catch (err) {
       setMsg({ ok: false, text: `Couldn't save the record: ${err.message}` })
@@ -100,29 +94,35 @@ export default function MaintenancePage() {
   }
 
   const shown = typeFilter === 'all' ? records : records.filter(r => r.type === typeFilter)
-  const showEmpty = !!selectedUnit && !loading && records.length === 0
+  const showEmpty = !!unit && !loading && records.length === 0
 
   const addButton = canAdd && !showForm && (
-    <button className="btn btn-primary" onClick={() => setShowForm(true)}>
+    <button className="btn btn-primary" onClick={() => setFormUnit(unit)}>
       <IconPlus size={16} aria-hidden="true" /> Add record
     </button>
   )
 
+  // A form in progress goes along to the unit the person picks.
+  const pickUnit = (next) => {
+    if (showForm) setFormUnit(next)
+    setUnit(next)
+  }
+
+  if (unitsError || empty) return <NoUnits error={unitsError} />
+
   return (
     <>
       <div className="toolbar">
-        <UnitPicker units={units} value={selectedUnit} onChange={setSelectedUnit} />
+        <UnitPicker units={units} value={unit} onChange={pickUnit} />
         <FilterChips label="Type" options={TYPE_CHIPS} value={typeFilter} onChange={setTypeFilter} />
         <span style={{ flex: 1 }} />
         {/* The empty state carries its own Add button; don't show two. */}
         {!showEmpty && addButton}
       </div>
 
-      {!selectedUnit && <div className="notice">Select a unit above.</div>}
-
-      {selectedUnit && showForm && (
+      {showForm && (
         <section className="group" aria-labelledby="new-rec-h">
-          <h2 id="new-rec-h" className="group-hd" style={{ margin: 0 }}>New maintenance record · {selectedUnit}</h2>
+          <h2 id="new-rec-h" className="group-hd" style={{ margin: 0 }}>New maintenance record · {unit}</h2>
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
               <div className="field" style={{ minWidth: 200 }}>
@@ -147,7 +147,7 @@ export default function MaintenancePage() {
                 {submitting ? <IconLoader2 size={16} className="spin" aria-hidden="true" /> : <IconPlus size={16} aria-hidden="true" />}
                 Save record
               </button>
-              <button type="button" className="btn" onClick={() => setShowForm(false)}>Cancel</button>
+              <button type="button" className="btn" onClick={() => setFormUnit(null)}>Cancel</button>
             </div>
           </form>
         </section>
@@ -155,21 +155,21 @@ export default function MaintenancePage() {
 
       {msg && <div role="status" className={msg.ok ? 'msg-ok' : 'msg-err'}>{msg.text}</div>}
 
-      {selectedUnit && loading && records.length === 0 && (
+      {(!unit || loading) && records.length === 0 && (
         <div className="skeleton" style={{ height: 72, borderRadius: 12 }} />
       )}
 
       {showEmpty && (
-        <EmptyState icon={IconTool} title={`No maintenance logged for ${selectedUnit} yet`} action={showForm ? null : addButton}>
+        <EmptyState icon={IconTool} title={`No maintenance logged for ${unit} yet`} action={showForm ? null : addButton}>
           {canAdd ? 'Log oil changes, inspections and repairs here to keep the unit’s service history.' : 'Service history appears here once a technician logs work.'}
         </EmptyState>
       )}
 
-      {selectedUnit && (
+      {unit && (
         <section aria-labelledby="svc-counters-h">
           <div className="sec-hd">
             <h2 id="svc-counters-h" className="sec-title svc-title">Service counters</h2>
-            <span className="sec-sub svc-sub">{selectedUnit} · from latest telemetry</span>
+            <span className="sec-sub svc-sub">{unit} · from latest telemetry</span>
           </div>
           <div className="svc-grid">
             <div className="scard svc-card">
@@ -191,7 +191,7 @@ export default function MaintenancePage() {
         </section>
       )}
 
-      {selectedUnit && records.length > 0 && (
+      {records.length > 0 && (
         <section aria-labelledby="svc-history-h">
           <div className="sec-hd">
             <h2 id="svc-history-h" className="sec-title svc-title">Service history</h2>

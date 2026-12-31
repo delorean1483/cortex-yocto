@@ -4,9 +4,10 @@ import {
   IconAlertTriangle, IconAlertCircle, IconCircleCheck, IconWifiOff, IconChevronRight,
 } from '@tabler/icons-react'
 import StatusBadge from '../components/StatusBadge.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import SearchInput from '../components/SearchInput.jsx'
 import { useUnits, useUnitLatest } from '../data/hooks.js'
-import { unitView, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText, noUnitsText } from '../api/contract.js'
+import { unitView, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText, fleetLabel } from '../api/contract.js'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
 const TONE_TEXT = { err: 'var(--err)', warn: 'var(--warn)' }
@@ -39,7 +40,7 @@ function UnitCard({ u, tele, view }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <span className="ucard-name">{u.unit}</span>
         {u.demo && <span className="badge badge-sm t-off">demo</span>}
-        {u.fleet_id && <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>{u.fleet_id}</span>}
+        {fleetLabel(u) && <span className="ucard-fleet">{fleetLabel(u)}</span>}
         <span style={{ flex: 1 }} />
         <StatusBadge view={view} />
       </div>
@@ -120,7 +121,7 @@ function ViewToggle({ value, onChange }) {
 // name is the keyboard-reachable link; the whole row is a mouse shortcut to it.
 function UnitTable({ rows, now }) {
   const navigate = useNavigate()
-  const withFleet = rows.some((r) => r.u.fleet_id)
+  const withFleet = rows.some((r) => fleetLabel(r.u))
   // Leave clicks the link already handled (incl. Cmd/Ctrl-click to a new tab)
   // and drag-selections alone; a plain click elsewhere opens the unit.
   const openRow = (e, unit) => {
@@ -160,7 +161,7 @@ function UnitTable({ rows, now }) {
                     <Link to={unitHref(u.unit)} className="utbl-unit">{u.unit}</Link>
                     {u.demo && <span className="badge badge-sm t-off utbl-demo">demo</span>}
                   </td>
-                  {withFleet && <td className="utbl-sub">{u.fleet_id || '—'}</td>}
+                  {withFleet && <td className="utbl-sub">{fleetLabel(u) || '—'}</td>}
                   <td className={err ? 'grow utbl-err' : 'grow'}>{detail}</td>
                   <td className={num}><Val v={tele?.batt_v} format={(n) => `${oneDecimal(n)} V`} /></td>
                   <td className={num}>{fmt.tempF(tele?.cabin_temp_f)}</td>
@@ -246,9 +247,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {!isLoading && list.length === 0 && (
-        <div className="notice">{noUnitsText('admin')}</div>
-      )}
+      {units?.length === 0 && <NoUnits />}
 
       {!isLoading && list.length > 0 && shown.length === 0 && (
         <div className="notice" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>

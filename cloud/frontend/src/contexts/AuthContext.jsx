@@ -70,7 +70,16 @@ export function AuthProvider({ children }) {
     }
   }
 
+  // The next person to sign in here must not see this one's cached fleet data
+  // or start on their unit. Nothing else holds either: a session that expires
+  // reloads the app at /login (api/client.js), and neither is in storage.
+  function forgetFleetData() {
+    queryClient.clear()
+    setSelectedUnit(null)
+  }
+
   function login(token, refreshToken) {
+    forgetFleetData()   // /login also opens while someone is signed in
     setTokens(token, refreshToken)
     const payload = parseJwtPayload(token)
     const u = { email: payload?.email || '' }
@@ -81,8 +90,7 @@ export function AuthProvider({ children }) {
 
   function logout() {
     clearTokens()
-    // The next person to sign in here must not see this one's cached fleet data.
-    queryClient.clear()
+    forgetFleetData()
     localStorage.removeItem('eco_real_role')
     setRealRole(null)
     setUser(null)
