@@ -18,7 +18,8 @@ const { mapTelemetryRow }                                          = require('./
 const { linkView }                                                 = require('./link-view');
 const { validateCommand, authorizeCommand, authorizeConfig, canWrite } = require('./permissions');
 const { ROUTE_RULES, requestedUnit }                               = require('./route-rules');
-const { resolveAccess, canSeeUnit }                                = require('./access');
+const { resolveAccess, canSeeUnit, visibleUnits, filterUnits }     = require('./access');
+const { normalizePerson }                                          = require('./unit-access');
 const { isDemoUnit, listDemoUnits, demoLatest, demoSeries }        = require('./demo');
 const { buildReports, faultCountFlux }                             = require('./reports-view');
 const { parseReleases, supportsRemoteReboot, REBOOT_MIN_FW }       = require('./releases-view');
@@ -41,6 +42,7 @@ const CLIENT_ID         = process.env.COGNITO_CLIENT_ID;
 const MAINTENANCE_TABLE = process.env.MAINTENANCE_TABLE || 'ecofleet-prod-maintenance';
 const USERS_TABLE       = process.env.USERS_TABLE       || 'ecofleet-prod-users';
 const UNITS_TABLE       = process.env.UNITS_TABLE       || 'ecofleet-prod-units';
+const FLEETS_TABLE      = process.env.FLEETS_TABLE      || 'ecofleet-prod-fleets';
 const LOCATIONS_TABLE   = process.env.LOCATIONS_TABLE   || 'ecofleet-prod-unit-locations';
 const OTA_BUCKET        = process.env.OTA_BUCKET        || 'ecofleet-ota';
 const JWT_EXPIRY        = '1h';
@@ -132,6 +134,25 @@ const accessIo = {
   listAllUnits: () => scanAllPages((startKey) =>
     ddb.send(new ScanCommand({ TableName: UNITS_TABLE, ExclusiveStartKey: startKey }))),
 };
+
+// Map of fleet_id -> name, covering every fleet a list for this caller can name:
+// all of them for an admin, otherwise the caller's own.
+async function fleetNames(access) {
+  let items = [];
+  if (access.all) {
+    items = await scanAllPages((startKey) =>
+      ddb.send(new ScanCommand({ TableName: FLEETS_TABLE, ExclusiveStartKey: startKey })));
+  } else if (access.fleetId) {
+    const res = await ddb.send(new GetCommand({ TableName: FLEETS_TABLE, Key: { fleet_id: access.fleetId } }));
+    if (res.Item) items = [res.Item];
+  }
+  return new Map(items.map((f) => [f.fleet_id, f.name]));
+}
+
+// For cutting a list down with filterUnits: the units a non-admin can see. An
+// admin keeps every row, so nothing is read for one.
+const listScope = async (access) => (access.all ? null : visibleUnits(access, accessIo));
+const seesNothing = (scope) => scope?.size === 0;
 
 // ── Sign-in identity ──────────────────────────────────────────────────────────
 
@@ -257,18 +278,29 @@ async function handleResetPassword(event) {
   return resp(200, { message: 'Password changed.' });
 }
 
-// GET /fleet/units
-async function handleListUnits() {
-  await getInfluxToken();
-  const queryApi = getInfluxClient().getQueryApi(INFLUX_ORG);
+// GET /fleet/units — units that reported recently or are in the units table
+async function handleListUnits(event, access) {
+  // Only an admin can see a unit that isn't in the table, so only an admin needs
+  // the telemetry.
+  const [reporting, visible, names] = await Promise.all([
+    access.all ? reportingUnits() : [],
+    visibleUnits(access, accessIo),
+    fleetNames(access),
+  ]);
+  const demo = listDemoUnits();
+  const real = [...new Set([...visible.keys(), ...reporting])].filter((u) => !demo.includes(u)).sort();
+  const row = (unit, isDemo, fleetId) =>
+    ({ unit, demo: isDemo, fleet_id: fleetId, fleet_name: names.get(fleetId) ?? null });
+  return resp(200, { units: [
+    ...real.map((u) => row(u, false, visible.get(u) ?? null)),
+    ...(access.all ? demo.map((u) => row(u, true, null)) : []),
+  ] });
+}
 
-  const rows  = await queryApi.collectRows(unitsFlux());
-  const units = rows.map(r => r._value).filter(Boolean).sort();
-  const all   = [
-    ...units.map(u => ({ unit: u, demo: false })),
-    ...listDemoUnits().map(u => ({ unit: u, demo: true })),
-  ];
-  return resp(200, { units: all });
+async function reportingUnits() {
+  await getInfluxToken();
+  const rows = await getInfluxClient().getQueryApi(INFLUX_ORG).collectRows(unitsFlux());
+  return rows.map((r) => r._value).filter(Boolean);
 }
 
 // GET /fleet/units/{unit}/telemetry?start=-1h&limit=200      newest raw snapshots
@@ -547,27 +579,47 @@ async function handleAddMaintenance(event, access, unit) {
 
 // ── User management ───────────────────────────────────────────────────────────
 
-// GET /fleet/users  (admin, fm)
-async function handleListUsers() {
-  const cognitoRes = await cognito.send(new ListUsersCommand({
-    UserPoolId:      POOL_ID,
-    Limit:           60,
-    AttributesToGet: ['email'],
-  }));
+// GET /fleet/users  (admin, fm) — an fm gets the people in their own fleet,
+// without admins
+async function handleListUsers(event, access) {
+  const [signIns, records, names] = await Promise.all([
+    listSignIns(),
+    // Consistent, because a person's fleet decides which fm sees them.
+    scanAllPages((startKey) => ddb.send(new ScanCommand({
+      TableName: USERS_TABLE, ConsistentRead: true, ExclusiveStartKey: startKey,
+    }))),
+    fleetNames(access),
+  ]);
+  const recordOf = new Map(records.map((r) => [r.email, r]));
 
-  const cognitoEmails = (cognitoRes.Users || []).map(u => {
-    const emailAttr = (u.Attributes || []).find(a => a.Name === 'email');
-    return { email: emailAttr?.Value || '', status: u.UserStatus, created: u.UserCreateDate };
-  }).filter(u => u.email);
-
-  const roleMap = {};
-  try {
-    const scanRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
-    (scanRes.Items || []).forEach(item => { roleMap[item.email] = item.role; });
-  } catch { /* non-fatal */ }
-
-  const users = cognitoEmails.map(u => ({ ...u, role: roleMap[u.email] || 'eu' }));
+  let users = signIns.map((u) => {
+    const { role, fleetId, assigned } = normalizePerson(recordOf.get(u.email));
+    return { ...u, role, fleet_id: fleetId, fleet_name: names.get(fleetId) ?? null, units: [...assigned] };
+  });
+  if (!access.all) {
+    users = users.filter((u) => access.fleetId && u.fleet_id === access.fleetId && u.role !== 'admin');
+  }
   return resp(200, { count: users.length, users });
+}
+
+// Every Cognito sign-in that has an email, as { email, status, created }.
+async function listSignIns() {
+  const signIns = [];
+  let token;
+  do {
+    const res = await cognito.send(new ListUsersCommand({
+      UserPoolId:      POOL_ID,
+      Limit:           60,
+      AttributesToGet: ['email'],
+      PaginationToken: token,
+    }));
+    for (const u of res.Users || []) {
+      const email = (u.Attributes || []).find((a) => a.Name === 'email')?.Value;
+      if (email) signIns.push({ email, status: u.UserStatus, created: u.UserCreateDate });
+    }
+    token = res.PaginationToken;
+  } while (token);
+  return signIns;
 }
 
 // POST /fleet/users  (admin only)
@@ -706,11 +758,15 @@ async function handlePutMyAlerts(event, access) {
 
 // ── Reports ───────────────────────────────────────────────────────────────────
 
-// GET /fleet/reports?start=-7d
-async function handleGetReports(event) {
+// GET /fleet/reports?start=-7d — totals over the units the caller can see
+async function handleGetReports(event, access) {
   const qs        = event.queryStringParameters || {};
   const start     = qs.start || '-7d';
   const safeStart = start.replace(/[^-0-9a-z]/gi, '');
+  const reply = (rows) => resp(200, { start: safeStart, generated_at: Date.now(), ...buildReports(rows) });
+
+  const scope = await listScope(access);
+  if (seesNothing(scope)) return reply({});
 
   await getInfluxToken();
   const queryApi = getInfluxClient().getQueryApi(INFLUX_ORG);
@@ -737,8 +793,12 @@ async function handleGetReports(event) {
     queryApi.collectRows(faultCountFlux(safeStart)),
   ]);
 
-  const report = buildReports({ engineHrsFirstRows, engineHrsLastRows, faultRows });
-  return resp(200, { start: safeStart, generated_at: Date.now(), ...report });
+  const seen = (rows) => filterUnits(access, scope, rows, (r) => r.unit);
+  return reply({
+    engineHrsFirstRows: seen(engineHrsFirstRows),
+    engineHrsLastRows:  seen(engineHrsLastRows),
+    faultRows:          seen(faultRows),
+  });
 }
 
 // GET /fleet/releases — real OTA bundles available in S3 (for the Firmware tab)
@@ -754,11 +814,18 @@ async function handleGetReleases() {
 }
 
 // ── Unit locations (Fleet map) ────────────────────────────────────────────────
-// GET /fleet/locations — assigned locations for every unit (+ fixed demo spots)
-async function handleListLocations() {
+// GET /fleet/locations — assigned locations of the units the caller can see. An
+// admin also gets the fixed demo spots and who set each location.
+async function handleListLocations(event, access) {
+  const scope = await listScope(access);
+  if (seesNothing(scope)) return resp(200, { locations: [] });
   const items = await scanAllPages((startKey) =>
     ddb.send(new ScanCommand({ TableName: LOCATIONS_TABLE, ExclusiveStartKey: startKey })));
-  return resp(200, { locations: mergeLocations(items, listDemoUnits()) });
+  const locations = mergeLocations(filterUnits(access, scope, items, (i) => i.unit),
+    access.all ? listDemoUnits() : []);
+  return resp(200, {
+    locations: access.all ? locations : locations.map(({ updated_by, ...rest }) => rest),
+  });
 }
 
 // Shared guard for location writes: role, demo units. The refusal, or null.
