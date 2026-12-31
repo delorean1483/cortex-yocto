@@ -51,8 +51,11 @@ async function sendAlert({ unit, subject, text }, io, cfg) {
     await io.publish({ subject, text });
     return { via: 'sns', sent: 1, failed: [] };
   }
-  const users = await io.scanUsers();
-  const to = recipientsFrom(users, unit, await fleetOf(unit, io));
+  // Both reads at once. Waiting for both, even when the scan fails, leaves
+  // nothing running after this returns.
+  const [users, fleet] = await Promise.allSettled([io.scanUsers(), fleetOf(unit, io)]);
+  if (users.status === 'rejected') throw users.reason;
+  const to = recipientsFrom(users.value, unit, fleet.value);
   const body = withFooter(text, cfg.dashboardUrl);
   const results = await Promise.allSettled(
     to.map((addr) => io.sendEmail({ from: cfg.alertFrom, to: addr, subject, text: body })),

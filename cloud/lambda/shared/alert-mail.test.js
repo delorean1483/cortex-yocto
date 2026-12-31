@@ -92,6 +92,46 @@ async function sentTo(unit, io, calls) {
     assert.ok(errors[0].includes('A1') && errors[0].includes('throttled'), errors[0]);
   });
 
+  await check('the users and the unit\'s fleet are read at the same time', async () => {
+    const { io, calls } = fakeIo(PEOPLE, [], FLEETS);
+    let release;
+    io.scanUsers = () => new Promise((resolve) => { release = () => resolve(PEOPLE); });
+    const sending = sendAlert({ unit: 'A1', subject: 'S', text: 'T' }, io, CFG);
+    await new Promise(setImmediate);
+    const lookedUp = [...calls.unitFleet];
+    release();
+    await sending;
+    assert.deepStrictEqual(lookedUp, ['A1']);
+  });
+
+  await check('a failed users scan rejects and emails nobody', async () => {
+    const { io, calls } = fakeIo(PEOPLE, [], FLEETS);
+    io.scanUsers = async () => { throw new Error('scan failed'); };
+    await assert.rejects(sendAlert({ unit: 'A1', subject: 'S', text: 'T' }, io, CFG), /scan failed/);
+    assert.deepStrictEqual(calls.sendEmail, []);
+  });
+
+  // The fleet lookup fails last here, so it is still running when the scan fails.
+  await check('both reads failing: the scan error, the fleet log line, nothing unhandled', async () => {
+    const { io, calls } = fakeIo(PEOPLE, [], FLEETS);
+    io.scanUsers = async () => { throw new Error('scan failed'); };
+    io.unitFleet = async () => { await new Promise(setImmediate); throw new Error('lookup failed'); };
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    let errors;
+    try {
+      errors = await errorsDuring(async () => {
+        await assert.rejects(sendAlert({ unit: 'A1', subject: 'S', text: 'T' }, io, CFG), /scan failed/);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally { process.off('unhandledRejection', onUnhandled); }
+    assert.deepStrictEqual(unhandled, []);
+    assert.deepStrictEqual(calls.sendEmail, []);
+    assert.strictEqual(errors.length, 1, `logged: ${errors}`);
+    assert.ok(errors[0].startsWith(ALERT_FAILED) && errors[0].includes('lookup failed'), errors[0]);
+  });
+
   await check('an alert without a unit goes to admins only, with no fleet lookup', async () => {
     const { io, calls } = fakeIo(PEOPLE, [], FLEETS);
     assert.deepStrictEqual(await sentTo(undefined, io, calls), ['admin@x']);
