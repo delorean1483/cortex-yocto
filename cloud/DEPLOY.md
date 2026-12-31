@@ -96,8 +96,7 @@ three Lambdas, then the dashboard**: the API needs the new tables and IAM before
 its code is deployed.
 
 Until a fleet exists and units are assigned to it, only admins see units and get
-alert emails. Non-admin accounts can't be created from the old dashboard, which
-has no fleet field.
+alert emails. Create no accounts until Step 6.
 
 ```bash
 export AWS_PROFILE=ecofleet AWS_REGION=us-east-1
@@ -121,24 +120,30 @@ change merged, in the checkout that holds `terraform.tfvars` (git-ignored, so a
 fresh clone doesn't have it). Both steps use the same commit.
 
 ```bash
-git switch main && git pull --ff-only
+git switch main &&
+git pull --ff-only &&
 git rev-parse --short HEAD
 ```
 
 ```bash
-cd cloud/terraform
+cd cloud/terraform &&
 terraform plan -out=tfplan
-terraform apply tfplan      # only after reading the plan
-cd ../..
 ```
 
-Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
+Read the plan. Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
 routes, point-in-time recovery and deletion protection on existing tables, and
 in-place changes to the Cognito user pool and client.
 
 > **Stop if the plan replaces or destroys anything, or changes anything not
 > listed above**, above all the InfluxDB server, a table, the user pool or the
 > app client. Replacing the pool or the client breaks every login.
+
+Only when the plan is as expected, apply it:
+
+```bash
+terraform apply tfplan &&
+cd ../..
+```
 
 **Step 3. Lambdas.** Note each `CodeSha256`, deploy all three, and check that
 each one changed.
@@ -148,7 +153,10 @@ shas() { for f in api ingest fault-handler; do
   echo "$f $(aws lambda get-function-configuration --function-name ecofleet-prod-$f \
     --query CodeSha256 --output text)"; done; }
 shas
-./scripts/deploy-lambda.sh
+```
+
+```bash
+./scripts/deploy-lambda.sh &&
 shas
 ```
 
@@ -156,13 +164,28 @@ If an admin sees no units afterwards, sign out and in again.
 
 **Step 4. Dashboard**, with its fleet access changes merged. While PR #126 is
 open, deploy `main` merged with its branch `fix/heater-refusal-final`:
-production already has its screens. The merge is local; don't push it.
+production already has its screens. The merge is local; don't push it. If the
+merge stops on a conflict, nothing is deployed.
 
 ```bash
-git fetch origin
-git switch --detach origin/main
-git merge --no-edit origin/fix/heater-refusal-final   # skip once #126 is merged
-cd cloud/frontend && npm ci && vercel --prod
+git fetch origin &&
+git switch --detach origin/main &&
+git merge --no-edit origin/fix/heater-refusal-final &&
+cd cloud/frontend &&
+npm ci &&
+vercel --prod &&
+cd ../..
+```
+
+Once #126 is merged, use this instead:
+
+```bash
+git fetch origin &&
+git switch --detach origin/main &&
+cd cloud/frontend &&
+npm ci &&
+vercel --prod &&
+cd ../..
 ```
 
 **Step 5. Create the first fleet** and assign TRUCK-001 and the bench units to
@@ -179,9 +202,9 @@ fleet that isn't assigned to them. Each answer must be
 `404 {"error":"Unit not found"}`:
 
 ```bash
-API=https://tphro82ot9.execute-api.us-east-1.amazonaws.com
+API=https://tphro82ot9.execute-api.us-east-1.amazonaws.com &&
 TOKEN=$(curl -s "$API/auth/login" -H 'Content-Type: application/json' \
-  -d '{"email":"<test login>","password":"<password>"}' | jq -r .token)
+  -d '{"email":"<test login>","password":"<password>"}' | jq -r .token) &&
 curl -i "$API/fleet/units/<unit>/latest" -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -191,23 +214,36 @@ Delete the test logins, then assign the last bench unit.
 
 ### Rollback
 
-Do these in order, for the API and the alert Lambdas (`ingest`, `fault`) alike.
-Set `POOL_ID` as above first.
+Do these in order, from the repository root, for the API and the alert Lambdas
+(`ingest`, `fault`) alike.
 
-> **Never apply Terraform from an older commit.** The new tables and settings
-> stay; only the Lambda code goes back.
-
-**a. Disable every non-admin account.** Check the list before disabling.
+> Until you have rolled forward, don't create or re-enable accounts, or change
+> roles.
+>
+> Never apply Terraform from an older commit. The new tables and settings stay.
 
 ```bash
+export AWS_PROFILE=ecofleet AWS_REGION=us-east-1 &&
+POOL_ID=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='ecofleet-prod-user-pool'].Id" --output text)
+```
+
+**a. Disable every non-admin account.** First build the list. It stops without
+one if either lookup fails or no admin is found.
+
+```bash
+rm -f ~/non-admins.txt
 ADMINS=$(aws dynamodb scan --table-name ecofleet-prod-users \
   --filter-expression '#r = :admin' --expression-attribute-names '{"#r":"role"}' \
   --expression-attribute-values '{":admin":{"S":"admin"}}' \
-  --query 'Items[].email.S' --output text | tr '\t' '\n')
-aws cognito-idp list-users --user-pool-id "$POOL_ID" \
-  --query 'Users[].Attributes[?Name==`email`].Value' --output text \
-  | tr '\t' '\n' | grep -vxF "$ADMINS" > ~/non-admins.txt
-cat ~/non-admins.txt
+  --query 'Items[].email.S' --output text) &&
+ADMINS=$(printf '%s\n' "$ADMINS" | tr '\t' '\n' | grep @) &&
+USERS=$(aws cognito-idp list-users --user-pool-id "$POOL_ID" \
+  --query 'Users[].Attributes[?Name==`email`].Value' --output text) &&
+USERS=$(printf '%s\n' "$USERS" | tr '\t' '\n' | grep @) &&
+{ printf '%s\n' "$USERS" | grep -vxF "$ADMINS" > ~/non-admins.txt || [ $? -eq 1 ]; } &&
+cat ~/non-admins.txt ||
+echo "STOP: the list was not built"
 ```
 
 Read the list: no admin may be on it. Then:
@@ -218,13 +254,15 @@ while read -r email; do
 done < ~/non-admins.txt
 ```
 
-**b. Turn off alert emails on every non-admin record.**
+**b. Wait an hour**, so that tokens already issued expire.
+
+**c. Turn off alert emails on every non-admin record.**
 
 ```bash
 aws dynamodb scan --table-name ecofleet-prod-users \
   --filter-expression 'NOT #r = :admin' --expression-attribute-names '{"#r":"role"}' \
   --expression-attribute-values '{":admin":{"S":"admin"}}' \
-  --query 'Items[].email.S' --output text | tr '\t' '\n' | grep . |
+  --query 'Items[].email.S' --output text | tr '\t' '\n' | grep @ |
 while read -r email; do
   aws dynamodb update-item --table-name ecofleet-prod-users \
     --key "{\"email\":{\"S\":\"$email\"}}" \
@@ -233,18 +271,25 @@ while read -r email; do
 done
 ```
 
-**c. Wait an hour**, so that tokens already issued expire.
+**d. Deploy the older code.** Just before deploying, rebuild the disable list
+with the first block in **a** and check it again. If it has a name that wasn't
+there before, run the disable block again and wait another hour.
 
-**d. Deploy the older Lambda code** from its commit: the one that was live
-before this rollout, normally `main` just before this change was merged.
+The commit to deploy is the one that was live before this rollout, normally
+`main` just before this change was merged. Put it in the first line:
 
 ```bash
-git worktree add --detach ../rollback <commit>
-../rollback/scripts/deploy-lambda.sh
+OLD_COMMIT=paste-the-commit-here
+git worktree add --detach ../rollback "$OLD_COMMIT" &&
+../rollback/scripts/deploy-lambda.sh &&
 git worktree remove --force ../rollback
 ```
 
-**After rolling forward again** (Step 3), re-enable the accounts. People turn
+The dashboard goes back to its previous Vercel deployment as well: in the Vercel
+project, use **Instant Rollback**.
+
+**After rolling forward again** (Steps 3 and 4), re-enable the accounts. Take
+out of the list any account that was disabled before the rollback. People turn
 their email alerts back on themselves.
 
 ```bash
