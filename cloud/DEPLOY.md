@@ -116,7 +116,14 @@ aws cognito-idp list-users --user-pool-id "$POOL_ID" \
   --query 'Users[].Attributes[?Name==`email` || Name==`email_verified`].Value' --output table
 ```
 
-**Step 2. Terraform.**
+**Step 2. Terraform.** Run it, and Step 3, from an up-to-date `main` with this
+change merged, in the checkout that holds `terraform.tfvars` (git-ignored, so a
+fresh clone doesn't have it). Both steps use the same commit.
+
+```bash
+git switch main && git pull --ff-only
+git rev-parse --short HEAD
+```
 
 ```bash
 cd cloud/terraform
@@ -129,9 +136,9 @@ Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
 routes, point-in-time recovery and deletion protection on existing tables, and
 in-place changes to the Cognito user pool and client.
 
-> **Stop if the plan replaces or destroys anything**, above all the InfluxDB
-> server, a table, the user pool or the app client. Replacing the pool or the
-> client breaks every login.
+> **Stop if the plan replaces or destroys anything, or changes anything not
+> listed above**, above all the InfluxDB server, a table, the user pool or the
+> app client. Replacing the pool or the client breaks every login.
 
 **Step 3. Lambdas.** Note each `CodeSha256`, deploy all three, and check that
 each one changed.
@@ -158,40 +165,93 @@ git merge --no-edit origin/fix/heater-refusal-final   # skip once #126 is merged
 cd cloud/frontend && npm ci && vercel --prod
 ```
 
-**Step 5. Create the first fleet** and assign TRUCK-001 and any bench units to
-it (Unit settings, as an admin).
+**Step 5. Create the first fleet** and assign TRUCK-001 and the bench units to
+it (Unit settings, as an admin), except one bench unit. Leave that one
+unassigned until the role tests are done, so there is a real unit outside the
+fleet to test. The `eu` test needs two units in the fleet; if there is only one,
+add a second by typed name and unassign it after the tests.
 
 **Step 6. Test each non-admin role.** Create one test login each for `fm`,
-`maint` and `eu`. Sign in on the live site with each and check what it can see
-and change. Then call the API directly for a unit outside its fleet; the answer
-must be `404 {"error":"Unit not found"}`:
+`maint` and `eu`, giving `eu` some but not all of the fleet's units. Sign in on
+the live site with each and check what it can see and change. Then call the API
+directly for the unassigned bench unit and, as `eu`, also for a unit in the
+fleet that isn't assigned to them. Each answer must be
+`404 {"error":"Unit not found"}`:
 
 ```bash
 API=https://tphro82ot9.execute-api.us-east-1.amazonaws.com
 TOKEN=$(curl -s "$API/auth/login" -H 'Content-Type: application/json' \
   -d '{"email":"<test login>","password":"<password>"}' | jq -r .token)
-curl -i "$API/fleet/units/<unit outside the fleet>/latest" -H "Authorization: Bearer $TOKEN"
+curl -i "$API/fleet/units/<unit>/latest" -H "Authorization: Bearer $TOKEN"
 ```
 
-Delete the test logins.
+Delete the test logins, then assign the last bench unit.
 
 **Step 7. Only then create customer accounts.**
 
 ### Rollback
 
-> **Fleet limits live in the API code, so rolling the API back removes them.**
-> First disable every non-admin account in Cognito, then wait an hour for
-> tokens already issued to expire. Only then redeploy the older code.
+Do these in order, for the API and the alert Lambdas (`ingest`, `fault`) alike.
+Set `POOL_ID` as above first.
+
+> **Never apply Terraform from an older commit.** The new tables and settings
+> stay; only the Lambda code goes back.
+
+**a. Disable every non-admin account.** Check the list before disabling.
 
 ```bash
-aws cognito-idp admin-disable-user --user-pool-id "$POOL_ID" --username <email>
+ADMINS=$(aws dynamodb scan --table-name ecofleet-prod-users \
+  --filter-expression '#r = :admin' --expression-attribute-names '{"#r":"role"}' \
+  --expression-attribute-values '{":admin":{"S":"admin"}}' \
+  --query 'Items[].email.S' --output text | tr '\t' '\n')
+aws cognito-idp list-users --user-pool-id "$POOL_ID" \
+  --query 'Users[].Attributes[?Name==`email`].Value' --output text \
+  | tr '\t' '\n' | grep -vxF "$ADMINS" > ~/non-admins.txt
+cat ~/non-admins.txt
 ```
 
-Alert emails are limited by the `ingest` and `fault` code in the same way.
-Before rolling those back, set `email_alerts` to `false` on every non-admin
-record in `ecofleet-prod-users`.
+Read the list: no admin may be on it. Then:
 
-The new tables and settings can stay; don't destroy them to roll back.
+```bash
+while read -r email; do
+  aws cognito-idp admin-disable-user --user-pool-id "$POOL_ID" --username "$email"
+done < ~/non-admins.txt
+```
+
+**b. Turn off alert emails on every non-admin record.**
+
+```bash
+aws dynamodb scan --table-name ecofleet-prod-users \
+  --filter-expression 'NOT #r = :admin' --expression-attribute-names '{"#r":"role"}' \
+  --expression-attribute-values '{":admin":{"S":"admin"}}' \
+  --query 'Items[].email.S' --output text | tr '\t' '\n' | grep . |
+while read -r email; do
+  aws dynamodb update-item --table-name ecofleet-prod-users \
+    --key "{\"email\":{\"S\":\"$email\"}}" \
+    --update-expression 'SET email_alerts = :off' \
+    --expression-attribute-values '{":off":{"BOOL":false}}'
+done
+```
+
+**c. Wait an hour**, so that tokens already issued expire.
+
+**d. Deploy the older Lambda code** from its commit: the one that was live
+before this rollout, normally `main` just before this change was merged.
+
+```bash
+git worktree add --detach ../rollback <commit>
+../rollback/scripts/deploy-lambda.sh
+git worktree remove --force ../rollback
+```
+
+**After rolling forward again** (Step 3), re-enable the accounts. People turn
+their email alerts back on themselves.
+
+```bash
+while read -r email; do
+  aws cognito-idp admin-enable-user --user-pool-id "$POOL_ID" --username "$email"
+done < ~/non-admins.txt
+```
 
 ---
 
