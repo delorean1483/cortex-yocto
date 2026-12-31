@@ -452,6 +452,9 @@ export function fleetLabel(u) {
   return u?.fleet_name || u?.fleet_id || null
 }
 
+// Demo units can't be configured or put in a fleet; their names are reserved.
+export const isDemoUnit = (unit) => unit.startsWith('APU-DEMO-')
+
 // The { role, fleet_id, units } of a user row, or of what was sent for one, with
 // '' and [] for what it doesn't have.
 export function accessOf({ role, fleet_id, units }) {

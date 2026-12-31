@@ -3,12 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import { IconClockHour4, IconPower, IconInfoCircle, IconAlertTriangle } from '@tabler/icons-react'
 import { useShadow, useUnitLatest, useSetConfig } from '../data/hooks.js'
 import { useSelectedUnit } from '../data/useSelectedUnit.js'
+import { useAuth } from '../contexts/AuthContext.jsx'
 import { useCan } from '../components/RoleGate.jsx'
-import { unitView, apuVersionLabel } from '../api/contract.js'
+import { unitView, apuVersionLabel, isDemoUnit } from '../api/contract.js'
 import { INTERVAL_CHOICES, intervalStatus, supportsRemoteReboot, REBOOT_MIN_FW } from '../api/settings.js'
 import UnitPicker from '../components/UnitPicker.jsx'
 import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
+import FleetAssignment from '../components/FleetAssignment.jsx'
 
 const STATUS_BADGE = {
   pending: { text: 'Pending', cls: 't-warn' },
@@ -26,16 +28,27 @@ function Row({ label, children }) {
 }
 
 export default function SystemConfigPage() {
+  const { role } = useAuth()
   const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
-  if (unitsError || empty) return <NoUnits error={unitsError} />
+  const [picks, setPicks] = useState(0)
+  if (unitsError) return <NoUnits error={unitsError} />
+
+  const pick = (next) => { setUnit(next); setPicks((n) => n + 1) }
 
   return (
     <>
-      <div className="toolbar">
-        <UnitPicker units={units} value={unit} onChange={setUnit} />
-        <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>Settings apply to one unit at a time.</span>
-      </div>
+      {empty ? <NoUnits /> : (
+        <div className="toolbar">
+          <UnitPicker units={units} value={unit} onChange={pick} />
+          <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>Settings apply to one unit at a time.</span>
+        </div>
+      )}
       {unit && <UnitSettings key={unit} unit={unit} />}
+      {/* Starts over when a unit is picked, but not when the list changes: its
+          forms are also for units that aren't listed yet. */}
+      {role === 'admin' && (unit || empty) && (
+        <FleetAssignment key={picks} unit={unit} units={units} onUnitAdded={setUnit} />
+      )}
     </>
   )
 }
@@ -49,7 +62,7 @@ function UnitSettings({ unit }) {
   const setConfig = useSetConfig()
   const intervalCan = useCan('config')
   const rebootCan = useCan('ota')
-  const isDemo = unit.startsWith('APU-DEMO-')
+  const isDemo = isDemoUnit(unit)
 
   const reported = shadow?.reported?.poll_interval_s
   const [choice, setChoice] = useState(null)

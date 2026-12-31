@@ -173,19 +173,54 @@ export function useCreateFleet() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ fleet_id, name }) => api.createFleet({ fleet_id, name }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['fleets'] }) },
+    onSuccess: async ({ fleet }) => {
+      await changeList(qc, 'fleets', (fleets) => [...fleets.filter((f) => f.fleet_id !== fleet.fleet_id), fleet])
+      qc.invalidateQueries({ queryKey: ['fleets'] })
+    },
+    onError: () => rereadAccess(qc),
   })
 }
 
-// Moves a unit to a fleet, or unassigns it with fleetId null. Who can see the
-// unit changes with it, so every list that depends on that is re-read.
+// Reads the list and throws unless the unit's fleet_id is still `opened`:
+// null for an unassigned unit, undefined for one that isn't in the list.
+async function checkUnitFleet(qc, unit, opened) {
+  let units
+  try {
+    units = (await api.listUnits()).units || []
+  } catch (e) {
+    throw new Error(`The unit list couldn't be checked, so the change was not sent. ${e.message}`)
+  }
+  await changeList(qc, 'units', () => units)
+  if (units.find((u) => u.unit === unit)?.fleet_id !== opened) {
+    throw new Error(`The fleet of ${unit} changed, so nothing was sent.`)
+  }
+}
+
+// Moves a unit to a fleet, or unassigns it with fleetId null, if its fleet is
+// still `opened` (see checkUnitFleet). A unit that isn't in the list is added
+// to it. Calls onNoAnswer like useUpdateUser.
 export function useSetUnitFleet() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ unit, fleetId }) => api.setUnitFleet(unit, fleetId),
-    onSuccess: () => {
-      for (const key of ['units', 'users', 'locations']) qc.invalidateQueries({ queryKey: [key] })
+    mutationFn: async ({ unit, fleetId, opened, onNoAnswer }) => {
+      await checkUnitFleet(qc, unit, opened)
+      try {
+        return await api.setUnitFleet(unit, fleetId)
+      } catch (e) {
+        if (!e.status || e.status >= 500) onNoAnswer?.()
+        throw e
+      }
     },
+    // The API's unit list may lag behind the change for a moment, so the change
+    // is put into the cached list and its next poll reads it again.
+    onSuccess: async ({ unit, fleet_id }) => {
+      const access = { fleet_id, fleet_name: fleetName(qc, fleet_id) }
+      await changeList(qc, 'units', (units) => (units.some((u) => u.unit === unit)
+        ? units.map((u) => (u.unit === unit ? { ...u, ...access } : u))
+        : [...units, { unit, demo: false, ...access }]))
+      for (const key of ['users', 'locations']) qc.invalidateQueries({ queryKey: [key] })
+    },
+    onError: () => rereadAccess(qc),
   })
 }
 
@@ -201,10 +236,16 @@ export function useUsers(fresh) {
 }
 
 // After a confirmed change: drops a read already on its way, which may not have
-// it, and puts it into the cached list if `change` is given.
-async function changeUsers(qc, change) {
-  await qc.cancelQueries({ queryKey: ['users'] })
-  if (change) qc.setQueryData(['users'], (d) => d && { ...d, users: change(d.users || []) })
+// it, and puts it into the cached list if `change` is given. `key` names both the
+// query and the list in it: users, units or fleets.
+async function changeList(qc, key, change) {
+  await qc.cancelQueries({ queryKey: [key] })
+  if (change) qc.setQueryData([key], (d) => d && { ...d, [key]: change(d[key] || []) })
+}
+
+// A fleet's name from the cached list, or null.
+function fleetName(qc, fleetId) {
+  return qc.getQueryData(['fleets'])?.fleets?.find((f) => f.fleet_id === fleetId)?.name ?? null
 }
 
 // A refused change means something here is out of date, and one without an
@@ -218,7 +259,7 @@ export function useCreateUser() {
   return useMutation({
     mutationFn: (user) => api.createUser(user),
     onSuccess: () => {
-      changeUsers(qc).then(() => qc.invalidateQueries({ queryKey: ['users'] }))
+      changeList(qc, 'users').then(() => qc.invalidateQueries({ queryKey: ['users'] }))
     },
     onError: () => rereadAccess(qc),
   })
@@ -232,7 +273,7 @@ async function checkAccess(qc, email, opened) {
   } catch (e) {
     throw new Error(`Their current access couldn't be checked, so the change was not sent. ${e.message}`)
   }
-  await changeUsers(qc, () => users)
+  await changeList(qc, 'users', () => users)
   if (!sameAccess(users.find((u) => u.email === email), opened)) {
     throw Object.assign(new Error('Their access changed, so nothing was sent.'), { accessChanged: true })
   }
@@ -254,9 +295,8 @@ export function useUpdateUser() {
       }
     },
     onSuccess: ({ role, fleet_id, units }, { email }) => {
-      const fleet = qc.getQueryData(['fleets'])?.fleets?.find((f) => f.fleet_id === fleet_id)
-      const access = { role, fleet_id, fleet_name: fleet?.name ?? null, units }
-      changeUsers(qc, (users) => users.map((u) => (u.email === email ? { ...u, ...access } : u)))
+      const access = { role, fleet_id, fleet_name: fleetName(qc, fleet_id), units }
+      changeList(qc, 'users', (users) => users.map((u) => (u.email === email ? { ...u, ...access } : u)))
         .then(() => qc.invalidateQueries({ queryKey: ['users'] }))
     },
     onError: () => rereadAccess(qc),
@@ -279,7 +319,7 @@ export function useDeleteUser() {
     mutationFn: (email) => api.deleteUser(email),
     onSuccess: (_r, email) => {
       const reading = qc.isFetching({ queryKey: ['users'] }) > 0
-      changeUsers(qc, (users) => users.filter((u) => u.email !== email))
+      changeList(qc, 'users', (users) => users.filter((u) => u.email !== email))
         .then(() => { if (reading) qc.invalidateQueries({ queryKey: ['users'] }) })
     },
     onError: () => rereadAccess(qc),

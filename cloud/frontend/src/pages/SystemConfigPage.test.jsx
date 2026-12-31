@@ -15,6 +15,9 @@ vi.mock('../data/hooks.js', () => ({
   useSetConfig: () => ({ mutate: state.mutate, isPending: false }),
 }))
 
+// Tested on this page in FleetAssignment.test.jsx.
+vi.mock('../components/FleetAssignment.jsx', () => ({ default: () => null }))
+
 import SystemConfigPage from './SystemConfigPage.jsx'
 
 describe('SystemConfigPage', () => {

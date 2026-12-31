@@ -79,6 +79,7 @@ beforeEach(() => {
   h.role = 'admin'; h.selected = null
   Object.assign(h.api, {
     listUnits: vi.fn(async () => ({ units: [row('A'), row('B')] })),
+    listFleets: vi.fn(async () => ({ fleets: [] })),
     getLatest: vi.fn(async (unit) => ({ unit, latest: null, link: null })),
     getShadow: vi.fn(async () => ({ shadow_exists: false })),
     getFaults: vi.fn(async () => ({ faults: [] })),

@@ -1,14 +1,16 @@
 import { describe, it, expect, vi } from 'vitest'
 
 const seen = vi.hoisted(() => [])
-const qc = vi.hoisted(() => ({ setQueryData: vi.fn(), invalidateQueries: vi.fn() }))
+const qc = vi.hoisted(() => ({
+  getQueryData: vi.fn(), setQueryData: vi.fn(), invalidateQueries: vi.fn(), cancelQueries: vi.fn(async () => {}),
+}))
 vi.mock('@tanstack/react-query', () => ({
   useQuery: (opts) => { seen.push(opts); return {} },
   useQueries: ({ queries }) => { seen.push(...queries); return queries.map(() => ({})) },
   useMutation: (opts) => { seen.push(opts); return {} },
   useQueryClient: () => qc,
 }))
-const api = vi.hoisted(() => ({ listFleets: vi.fn(), createFleet: vi.fn(), setUnitFleet: vi.fn() }))
+const api = vi.hoisted(() => ({ listFleets: vi.fn(), listUnits: vi.fn(), createFleet: vi.fn(), setUnitFleet: vi.fn() }))
 vi.mock('../api/client.js', () => ({ api }))
 
 import { useUnitLatest, useFleetLatest, useShadow, useSetMyAlerts, useFleets, useCreateFleet, useSetUnitFleet,
@@ -92,25 +94,42 @@ describe('useFleets', () => {
 const invalidated = () => qc.invalidateQueries.mock.calls.map(([q]) => q.queryKey[0]).sort()
 
 describe('useCreateFleet', () => {
-  it('creates the fleet and re-reads the fleets', () => {
+  it('creates the fleet and re-reads the fleets', async () => {
     useCreateFleet()
     const opts = seen.at(-1)
     opts.mutationFn({ fleet_id: 'F-1', name: 'One' })
     expect(api.createFleet).toHaveBeenCalledWith({ fleet_id: 'F-1', name: 'One' })
     qc.invalidateQueries.mockClear()
-    opts.onSuccess()
+    await opts.onSuccess({ fleet: { fleet_id: 'F-1', name: 'One' } })
     expect(invalidated()).toEqual(['fleets'])
   })
 })
 
 describe('useSetUnitFleet', () => {
-  it('moves the unit and re-reads everything that shows its fleet', () => {
+  const units = [{ unit: 'A1', demo: false, fleet_id: 'F-1', fleet_name: 'One' }]
+  it('moves the unit in the cached list and re-reads what else depends on its fleet', async () => {
+    api.listUnits.mockResolvedValue({ units })
+    api.setUnitFleet.mockResolvedValue({ unit: 'A1', fleet_id: null })
     useSetUnitFleet()
     const opts = seen.at(-1)
-    opts.mutationFn({ unit: 'A1', fleetId: null })
+    const reply = await opts.mutationFn({ unit: 'A1', fleetId: null, opened: 'F-1' })
     expect(api.setUnitFleet).toHaveBeenCalledWith('A1', null)
     qc.invalidateQueries.mockClear()
-    opts.onSuccess()
-    expect(invalidated()).toEqual(['locations', 'units', 'users'])
+    await opts.onSuccess(reply)
+    const [key, change] = qc.setQueryData.mock.calls.at(-1)
+    expect(key).toEqual(['units'])
+    expect(change({ units })).toEqual({ units: [{ ...units[0], fleet_id: null, fleet_name: null }] })
+    // Not the units: the API's list may not have the change yet.
+    expect(invalidated()).toEqual(['locations', 'users'])
+  })
+
+  it.each([
+    ['moved', 'A1', 'F-2'], ['unassigned meanwhile', 'A1', null], ['listed meanwhile', 'A1', undefined], ['gone', 'B1', null],
+  ])('sends nothing for a unit that was %s', async (_what, unit, opened) => {
+    api.listUnits.mockResolvedValue({ units })
+    api.setUnitFleet.mockClear()
+    useSetUnitFleet()
+    await expect(seen.at(-1).mutationFn({ unit, fleetId: 'F-3', opened })).rejects.toThrow('nothing was sent')
+    expect(api.setUnitFleet).not.toHaveBeenCalled()
   })
 })
