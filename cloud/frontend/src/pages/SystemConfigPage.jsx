@@ -27,14 +27,29 @@ function Row({ label, children }) {
 
 export default function SystemConfigPage() {
   const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
-  const navigate = useNavigate()
+  if (unitsError || empty) return <NoUnits error={unitsError} />
 
+  return (
+    <>
+      <div className="toolbar">
+        <UnitPicker units={units} value={unit} onChange={setUnit} />
+        <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>Settings apply to one unit at a time.</span>
+      </div>
+      {unit && <UnitSettings key={unit} unit={unit} />}
+    </>
+  )
+}
+
+// One instance per unit: its choices, confirmations and the results of its
+// requests end with it.
+function UnitSettings({ unit }) {
+  const navigate = useNavigate()
   const { data: shadow } = useShadow(unit)
   const { data: tele } = useUnitLatest(unit)
   const setConfig = useSetConfig()
   const canInterval = useCan('config').allowed
   const canReboot = useCan('ota').allowed
-  const isDemo = (unit || '').startsWith('APU-DEMO-')
+  const isDemo = unit.startsWith('APU-DEMO-')
 
   const reported = shadow?.reported?.poll_interval_s
   const [choice, setChoice] = useState(null)
@@ -44,11 +59,6 @@ export default function SystemConfigPage() {
   const [msg, setMsg] = useState(null)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t) }, [])
-  // Open confirmations close too: they are about the unit they were opened for.
-  useEffect(() => {
-    setChoice(null); setRequest(null); setMsg(null)
-    setConfirmInterval(false); setConfirmReboot(false)
-  }, [unit])
 
   const status = intervalStatus({ reported, requested: request?.value ?? null, sentAt: request?.sentAt ?? null, now })
   const selectedChoice = choice ?? (INTERVAL_CHOICES.includes(Number(reported)) ? Number(reported) : null)
@@ -76,98 +86,89 @@ export default function SystemConfigPage() {
   const imageFw = shadow?.reported?.firmware_version
   const rebootOk = supportsRemoteReboot(imageFw)
 
-  if (unitsError || empty) return <NoUnits error={unitsError} />
-
   return (
     <>
-      <div className="toolbar">
-        <UnitPicker units={units} value={unit} onChange={setUnit} />
-        <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>Settings apply to one unit at a time.</span>
-      </div>
-
       {isDemo && <div className="notice">Demo units can't be configured.</div>}
       {msg && <div role="status" className={msg.ok ? 'msg-ok' : 'msg-err'}>{msg.text}</div>}
 
-      {unit && (
-        <div className="ov-layout">
-          <div className="ov-groups" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
-            <section className="group" aria-labelledby="int-h">
-              <h2 id="int-h" className="group-hd" style={{ margin: 0 }}>
-                <IconClockHour4 size={18} aria-hidden="true" /> Reporting interval
-              </h2>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 22, fontWeight: 500 }}>
-                  {reported != null ? `Every ${reported} seconds` : 'Not reported yet'}
-                </span>
-                {status !== 'idle' && (
-                  <span role="status" className={`badge badge-sm ${STATUS_BADGE[status].cls}`}>{STATUS_BADGE[status].text}</span>
-                )}
-              </div>
-              {outside && <div className="stat-cap">This interval was set outside this page.</div>}
-              <p style={{ margin: 0, fontSize: 15, color: 'var(--color-text-secondary)' }}>
-                How often the unit reads the APU and sends telemetry. Shorter intervals give fresher data but add database load.
-              </p>
+      <div className="ov-layout">
+        <div className="ov-groups" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
+          <section className="group" aria-labelledby="int-h">
+            <h2 id="int-h" className="group-hd" style={{ margin: 0 }}>
+              <IconClockHour4 size={18} aria-hidden="true" /> Reporting interval
+            </h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 22, fontWeight: 500 }}>
+                {reported != null ? `Every ${reported} seconds` : 'Not reported yet'}
+              </span>
+              {status !== 'idle' && (
+                <span role="status" className={`badge badge-sm ${STATUS_BADGE[status].cls}`}>{STATUS_BADGE[status].text}</span>
+              )}
+            </div>
+            {outside && <div className="stat-cap">This interval was set outside this page.</div>}
+            <p style={{ margin: 0, fontSize: 15, color: 'var(--color-text-secondary)' }}>
+              How often the unit reads the APU and sends telemetry. Shorter intervals give fresher data but add database load.
+            </p>
 
-              {canInterval && !isDemo && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                  <div className="seg" role="radiogroup" aria-label="Reporting interval">
-                    {INTERVAL_CHOICES.map((s) => (
-                      <label key={s}>
-                        <input type="radio" name="poll-interval" value={s}
-                          checked={selectedChoice === s} onChange={() => setChoice(s)} />
-                        {s} s
-                      </label>
-                    ))}
-                  </div>
-                  <button className="btn btn-primary" onClick={() => setConfirmInterval(true)}
-                    disabled={intervalDisabled}>
-                    Change interval
-                  </button>
-                  {intervalDisabled && <span className="stat-cap">Pick a new value to enable</span>}
+            {canInterval && !isDemo && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div className="seg" role="radiogroup" aria-label="Reporting interval">
+                  {INTERVAL_CHOICES.map((s) => (
+                    <label key={s}>
+                      <input type="radio" name="poll-interval" value={s}
+                        checked={selectedChoice === s} onChange={() => setChoice(s)} />
+                      {s} s
+                    </label>
+                  ))}
+                </div>
+                <button className="btn btn-primary" onClick={() => setConfirmInterval(true)}
+                  disabled={intervalDisabled}>
+                  Change interval
+                </button>
+                {intervalDisabled && <span className="stat-cap">Pick a new value to enable</span>}
+              </div>
+            )}
+          </section>
+
+          {canReboot && !isDemo && (
+            <section className="group" aria-labelledby="reboot-h">
+              <h2 id="reboot-h" className="group-hd" style={{ margin: 0 }}>
+                <IconPower size={18} aria-hidden="true" /> Restart
+              </h2>
+              <p style={{ margin: 0, fontSize: 14, color: 'var(--color-text-secondary)' }}>
+                Restarts the unit's computer. The APU controller keeps running.
+              </p>
+              {!rebootOk && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--warn-soft)', color: 'var(--warn)', borderRadius: 8, padding: '12px 14px', fontSize: 14 }}>
+                  <IconAlertTriangle size={18} aria-hidden="true" />
+                  <span style={{ flex: 1 }}>Needs system image {REBOOT_MIN_FW} or newer. {unit} is on {imageFw || 'an unknown version'}.</span>
+                  <button className="btn btn-sm" onClick={() => navigate(`/units/${encodeURIComponent(unit)}?tab=firmware`)}>Go to Firmware</button>
                 </div>
               )}
-            </section>
-
-            {canReboot && !isDemo && (
-              <section className="group" aria-labelledby="reboot-h">
-                <h2 id="reboot-h" className="group-hd" style={{ margin: 0 }}>
-                  <IconPower size={18} aria-hidden="true" /> Restart
-                </h2>
-                <p style={{ margin: 0, fontSize: 14, color: 'var(--color-text-secondary)' }}>
-                  Restarts the unit's computer. The APU controller keeps running.
-                </p>
-                {!rebootOk && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--warn-soft)', color: 'var(--warn)', borderRadius: 8, padding: '12px 14px', fontSize: 14 }}>
-                    <IconAlertTriangle size={18} aria-hidden="true" />
-                    <span style={{ flex: 1 }}>Needs system image {REBOOT_MIN_FW} or newer. {unit} is on {imageFw || 'an unknown version'}.</span>
-                    <button className="btn btn-sm" onClick={() => navigate(`/units/${encodeURIComponent(unit)}?tab=firmware`)}>Go to Firmware</button>
-                  </div>
-                )}
-                <div>
-                  <button className="btn btn-red" onClick={() => setConfirmReboot(true)}
-                    disabled={!rebootOk || setConfig.isPending}>Reboot unit</button>
-                </div>
-              </section>
-            )}
-          </div>
-
-          <div className="ov-side">
-            <section className="group" aria-labelledby="info-h">
-              <h2 id="info-h" className="group-hd" style={{ margin: 0 }}>
-                <IconInfoCircle size={18} aria-hidden="true" /> Unit info
-              </h2>
               <div>
-                <Row label="System image">{shadow?.reported?.firmware_version || '—'}</Row>
-                <Row label="APU firmware">{apuVersionLabel(tele?.apu_fw_version)}</Row>
-                <Row label="Last report">{tele ? unitView(tele, now).seen : '—'}</Row>
-                {shadow?.reported?.ota_status && shadow.reported.ota_status !== 'idle' && (
-                  <Row label="Update status">{shadow.reported.ota_status}</Row>
-                )}
+                <button className="btn btn-red" onClick={() => setConfirmReboot(true)}
+                  disabled={!rebootOk || setConfig.isPending}>Reboot unit</button>
               </div>
             </section>
-          </div>
+          )}
         </div>
-      )}
+
+        <div className="ov-side">
+          <section className="group" aria-labelledby="info-h">
+            <h2 id="info-h" className="group-hd" style={{ margin: 0 }}>
+              <IconInfoCircle size={18} aria-hidden="true" /> Unit info
+            </h2>
+            <div>
+              <Row label="System image">{shadow?.reported?.firmware_version || '—'}</Row>
+              <Row label="APU firmware">{apuVersionLabel(tele?.apu_fw_version)}</Row>
+              <Row label="Last report">{tele ? unitView(tele, now).seen : '—'}</Row>
+              {shadow?.reported?.ota_status && shadow.reported.ota_status !== 'idle' && (
+                <Row label="Update status">{shadow.reported.ota_status}</Row>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
 
       <ConfirmDialog
         open={confirmInterval}

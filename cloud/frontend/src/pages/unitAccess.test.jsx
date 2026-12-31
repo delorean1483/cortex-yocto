@@ -45,7 +45,7 @@ function Auth({ children }) {
   const [selectedUnit, setSelectedUnit] = useState(h.selected)
   return (
     <Ctx.Provider value={{ role: h.role, selectedUnit, setSelectedUnit }}>
-      <output data-testid="selected">{selectedUnit}</output>
+      <span data-testid="selected">{selectedUnit}</span>
       {children}
     </Ctx.Provider>
   )
@@ -93,7 +93,17 @@ beforeEach(() => {
   return () => vi.useRealTimers()
 })
 
-describe.each(ALL)('%s: the unit list', (_name, Page) => {
+// What each page says about units A and B (B selected) with no data at all.
+const NEVER_REPORTED = {
+  Dashboard: ['No recent data', 'Offline', 'Northbound Freight'],
+  'Fleet map': ['A Offline', /^B has no location/],
+  Alerts: ['None across all units'],
+  Maintenance: ['No maintenance logged for B yet', 'B · from latest telemetry'],
+  'APU history': ['No fault events recorded for B in this time range.'],
+  'Unit settings': ['Not reported yet', 'Needs system image 1.2.62 or newer. B is on an unknown version.'],
+}
+
+describe.each(ALL)('%s: the unit list', (name, Page) => {
   it.each(['admin', 'fm', 'maint', 'eu'])('empty, %s: says so and asks for no unit', async (role) => {
     h.role = role; h.selected = 'GONE'
     h.api.listUnits.mockResolvedValue({ units: [] })
@@ -126,7 +136,7 @@ describe.each(ALL)('%s: the unit list', (_name, Page) => {
   it('renders units that never reported', async () => {
     h.selected = 'B'
     await open(Page)
-    expect(screen.getAllByText(/^(A|B)\b/).length).toBeGreaterThan(0)
+    for (const text of NEVER_REPORTED[name]) expect(screen.getAllByText(text).length).toBeGreaterThan(0)
     noEmptyText()
   })
 })
@@ -188,6 +198,19 @@ describe('an action in progress for a unit that leaves the list', () => {
     h.api.listUnits.mockResolvedValue({ units: [row('A')] })
     await settle(31000)
     expect(screen.queryByText('belt on B')).toBeNull()
+  })
+
+  it('Maintenance: a form closed that way leaves no draft', async () => {
+    h.selected = 'B'
+    await open(MaintenancePage)
+    const add = () => fireEvent.click(screen.getByRole('button', { name: /Add record/ }))
+    const fields = () => [screen.getByRole('combobox', { name: 'Type' }), screen.getByLabelText(/Technician/), screen.getByLabelText('Notes')]
+    add()
+    fields().forEach((f, i) => fireEvent.change(f, { target: { value: ['repair', 'R. Holt', 'belt on B'][i] } }))
+    h.api.listUnits.mockResolvedValue({ units: [row('A')] })
+    await settle(31000)
+    add()
+    expect(fields().map((f) => f.value)).toEqual(['inspection', '', ''])
   })
 
   it('Unit settings: the confirmation closes instead of naming another unit', async () => {
@@ -338,4 +361,78 @@ describe('UnitDetailPage: going from one unit to another', () => {
       await back()
       expect(screen.queryByText(state)).toBeNull()
     })
+})
+
+describe('a save still in flight when the unit changes', () => {
+  const pick = async (unit) => { fireEvent.change(screen.getByLabelText('Unit'), { target: { value: unit } }); await settle() }
+  const OUTCOMES = [['success', (d) => d.resolve({})], ['failure', (d) => d.reject(new Error('boom'))]]
+  const hold = (call) => {
+    const d = {}
+    h.api[call].mockReturnValue(new Promise((resolve, reject) => Object.assign(d, { resolve, reject })))
+    return d
+  }
+  beforeEach(() => {
+    h.selected = 'B'
+    h.api.getShadow.mockResolvedValue({ reported: { poll_interval_s: 10, firmware_version: '1.2.84' } })
+  })
+
+  it.each(OUTCOMES)('Maintenance, %s: is not shown for the new unit, whose draft stays', async (_name, finish) => {
+    const d = hold('addMaintenance')
+    await open(MaintenancePage)
+    fireEvent.click(screen.getByRole('button', { name: /Add record/ }))
+    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'belt' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save record' }))
+    await pick('A')
+    finish(d)
+    await settle()
+    expect(h.api.addMaintenance.mock.calls[0][0].unit).toBe('B')
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByText('New maintenance record · A')).toBeTruthy()
+    expect(screen.getByLabelText('Notes').value).toBe('belt')
+  })
+
+  it('Maintenance: a result already shown goes with its unit', async () => {
+    h.api.addMaintenance.mockRejectedValue(new Error('boom'))
+    await open(MaintenancePage)
+    fireEvent.click(screen.getByRole('button', { name: /Add record/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save record' }))
+    await settle()
+    expect(screen.getByRole('status').textContent).toBe("Couldn't save the record: boom")
+    await pick('A')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it.each(OUTCOMES.flatMap(([name, finish]) => [
+    ['interval', name, finish], ['reboot', name, finish],
+  ]))('Unit settings, %s %s: is not shown for the new unit', async (what, _name, finish) => {
+    const d = hold('setConfig')
+    await open(SystemConfigPage)
+    if (what === 'interval') fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
+    fireEvent.click(screen.getByRole('button', { name: what === 'interval' ? 'Change interval' : 'Reboot unit' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button').at(-1))
+    await settle()
+    await pick('A')
+    finish(d)
+    await settle()
+    expect(h.api.setConfig.mock.calls.map(([unit]) => unit)).toEqual(['B'])
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('Maintenance: records that fail to load', () => {
+  it('shows the error, not an empty history', async () => {
+    h.selected = 'B'
+    h.api.getMaintenance.mockRejectedValue(new Error('records broke'))
+    await open(MaintenancePage)
+    expect(screen.getByText('⚠ records broke')).toBeTruthy()
+    expect(screen.queryByText(/No maintenance logged/)).toBeNull()
+    expect(document.querySelector('.skeleton')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /Add record/ })).toHaveLength(1)
+    h.api.getMaintenance.mockResolvedValue({ records: [] })
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'A' } })
+    await settle()
+    expect(screen.queryByText(/records broke/)).toBeNull()
+    expect(screen.getByText('No maintenance logged for A yet')).toBeTruthy()
+  })
 })

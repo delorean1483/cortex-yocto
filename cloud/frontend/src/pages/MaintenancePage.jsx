@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { IconPlus, IconTool, IconLoader2 } from '@tabler/icons-react'
 import { api } from '../api/client.js'
 import { useAuth } from '../contexts/AuthContext.jsx'
@@ -43,13 +43,13 @@ function dateParts(r) {
 export default function MaintenancePage() {
   const { role } = useAuth()
   const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
-  const [records, setRecords] = useState([])
-  const [loading, setLoading] = useState(false)
+  const [records, setRecords] = useState(null) // null until loaded
+  const [loadError, setLoadError] = useState('')
   // The unit the open form is for: it never moves to a unit the person didn't pick.
   const [formUnit, setFormUnit] = useState(null)
   const showForm = !!unit && formUnit === unit
   const [saved, setSaved]     = useState(0) // records added here; each one re-reads the list
-  const [msg, setMsg]         = useState(null) // { ok, text }
+  const [msg, setMsg]         = useState(null) // { unit, ok, text }: shown with its unit only
   const [typeFilter, setTypeFilter] = useState('all')
   const { data: latest } = useUnitLatest(unit)
 
@@ -61,16 +61,25 @@ export default function MaintenancePage() {
 
   const canAdd = ['admin', 'fm', 'maint'].includes(role)
 
+  // For a save that ends after its unit was left: the form and list are another's.
+  const shownUnit = useRef(unit)
+  shownUnit.current = unit
+
+  const resetDraft = () => { setFType('inspection'); setFNotes(''); setFTech('') }
+
+  useEffect(() => {
+    setRecords(null)
+    // The form's unit left the list: its draft goes with it.
+    if (formUnit && formUnit !== unit) { setFormUnit(null); resetDraft() }
+  }, [unit])
   // `live` drops responses for a unit that is no longer the one shown.
-  useEffect(() => { setRecords([]) }, [unit])
   useEffect(() => {
     if (!unit) return
     let live = true
-    setLoading(true)
+    setLoadError('')
     api.getMaintenance(unit, { limit: '50' })
       .then(d => { if (live) setRecords(d.records || []) })
-      .catch(() => {})
-      .finally(() => { if (live) setLoading(false) })
+      .catch(err => { if (live) setLoadError(err.message) })
     return () => { live = false }
   }, [unit, saved])
 
@@ -81,20 +90,23 @@ export default function MaintenancePage() {
     setMsg(null)
     try {
       await api.addMaintenance({ unit, type: fType, notes: fNotes, technician: fTech || undefined })
-      setMsg({ ok: true, text: 'Record added.' })
-      setFNotes('')
-      setFormUnit(null)
-      setSaved(n => n + 1)
-      setTimeout(() => setMsg(null), 3000)
+      const done = { unit, ok: true, text: 'Record added.' }
+      setMsg(done)
+      setTimeout(() => setMsg(m => (m === done ? null : m)), 3000)
+      if (shownUnit.current === unit) {
+        setFNotes('')
+        setFormUnit(null)
+        setSaved(n => n + 1)
+      }
     } catch (err) {
-      setMsg({ ok: false, text: `Couldn't save the record: ${err.message}` })
+      setMsg({ unit, ok: false, text: `Couldn't save the record: ${err.message}` })
     } finally {
       setSubmitting(false)
     }
   }
 
-  const shown = typeFilter === 'all' ? records : records.filter(r => r.type === typeFilter)
-  const showEmpty = !!unit && !loading && records.length === 0
+  const shown = (records || []).filter(r => typeFilter === 'all' || r.type === typeFilter)
+  const showEmpty = !loadError && records?.length === 0
 
   const addButton = canAdd && !showForm && (
     <button className="btn btn-primary" onClick={() => setFormUnit(unit)}>
@@ -153,9 +165,11 @@ export default function MaintenancePage() {
         </section>
       )}
 
-      {msg && <div role="status" className={msg.ok ? 'msg-ok' : 'msg-err'}>{msg.text}</div>}
+      {msg?.unit === unit && <div role="status" className={msg.ok ? 'msg-ok' : 'msg-err'}>{msg.text}</div>}
 
-      {(!unit || loading) && records.length === 0 && (
+      {loadError && <div className="notice" style={{ color: 'var(--err)' }}>⚠ {loadError}</div>}
+
+      {!records && !loadError && (
         <div className="skeleton" style={{ height: 72, borderRadius: 12 }} />
       )}
 
@@ -191,7 +205,7 @@ export default function MaintenancePage() {
         </section>
       )}
 
-      {records.length > 0 && (
+      {records?.length > 0 && (
         <section aria-labelledby="svc-history-h">
           <div className="sec-hd">
             <h2 id="svc-history-h" className="sec-title svc-title">Service history</h2>
