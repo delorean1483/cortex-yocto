@@ -50,4 +50,11 @@ describe('FleetMap', () => {
     expect(html).toContain('map-pin-label')
     expect(html).toContain('APU-DEMO-03 · Fault')
   })
+
+  it('pans to a saved position before the list shows it', () => {
+    const props = { selected: null, placing: null, onPick: () => {}, onOpen: () => {} }
+    const { rerender } = render(<FleetMap pins={[]} focus={null} {...props} />)
+    rerender(<FleetMap pins={[]} focus={{ unit: 'A', n: 1, at: { lat: 3, lon: 4 } }} {...props} />)
+    expect(fakeMap.setView).toHaveBeenLastCalledWith([3, 4], 9)
+  })
 })

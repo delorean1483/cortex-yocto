@@ -9,6 +9,7 @@ import { validateLatLon, orderMapRows, orphanLocations, LABEL_MAX } from '../api
 import { useCan } from '../components/RoleGate.jsx'
 import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
+import { useConfirm } from '../components/useConfirm.js'
 import FleetMap from '../components/map/FleetMap.jsx'
 
 const round = (n) => String(Math.round(n * 1e5) / 1e5)
@@ -56,14 +57,16 @@ export default function FleetMapPage() {
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t) }, [])
 
   const [selected, setSelected] = useState(null)
-  const [focus, setFocus] = useState(null) // { unit, n }: each request pans the map, even to the selected unit
-  const focusUnit = (unit) => { setSelected(unit); setFocus((f) => ({ unit, n: (f?.n || 0) + 1 })) }
+  const [focus, setFocus] = useState(null) // { unit, n, at }: each request pans the map, even to the selected unit
+  // `at` is the position to pan to when the unit's pin may not show it yet.
+  const focusUnit = (unit, at) => { setSelected(unit); setFocus((f) => ({ unit, n: (f?.n || 0) + 1, at })) }
   const [editing, setEditing] = useState(null) // { id, unit, lat, lon, label, errors, apiError }
   // The form open now; a save's result applies only to the form it came from.
   const formId = useRef(0)
   const openForm = useRef(null)
   openForm.current = editing?.id ?? null
-  const [removing, setRemoving] = useState(null) // { unit, body } as when it opened
+  const removal = useConfirm(clearLoc)
+  const removing = removal.asked // { unit, body } as when it opened
   const [notice, setNotice] = useState(null) // { unit, tone, text }: a save that needs attention outside its form
 
   const locByUnit = Object.fromEntries((locations || []).map((l) => [l.unit, l]))
@@ -95,7 +98,7 @@ export default function FleetMapPage() {
     errors: {},
     apiError: '',
   })
-  const askRemove = (unit) => setRemoving({
+  const askRemove = (unit) => removal.ask({
     unit,
     body: list.some((u) => u.unit === unit)
       ? 'The unit will move to Not placed yet. You can set a new location any time.'
@@ -111,7 +114,7 @@ export default function FleetMapPage() {
         setNotice((n) => (res?.unit_synced === false
           ? { unit, tone: 'warn', text: `${unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.` }
           : n?.unit === unit ? null : n))
-        if (openForm.current === id) { focusUnit(unit); setEditing(null) }
+        if (openForm.current === id) { focusUnit(unit, v.value); setEditing(null) }
       },
       onError: (e) => {
         if (openForm.current === id) setEditing((cur) => cur && { ...cur, apiError: e.message })
@@ -248,15 +251,13 @@ export default function FleetMapPage() {
       </div>
 
       <ConfirmDialog
-        open={!!removing}
+        {...removal.dialog}
         title={`Remove location for ${removing?.unit}?`}
         body={removing?.body}
         confirmLabel="Remove"
         confirmDisabled={editReason}
         danger
-        pending={clearLoc.isPending}
-        onConfirm={() => clearLoc.mutate(removing.unit, { onSettled: () => setRemoving((cur) => (cur === removing ? null : cur)) })}
-        onCancel={() => setRemoving(null)}
+        onConfirm={() => removal.send(removing.unit)}
       />
     </>
   )

@@ -76,6 +76,17 @@ describe('an open confirmation follows its control', () => {
     expect(h.mutate).toHaveBeenCalledTimes(1)
   })
 
+  it('a start waits for telemetry; Stop does not', () => {
+    const { rerender } = render(<RemoteControlTab unit="U-1" tele={LEVEL} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start climate' }))
+    rerender(<RemoteControlTab unit="U-1" tele={undefined} />)
+    expect(within(screen.getByRole('dialog')).getByText(/^No telemetry yet/)).toBeTruthy()
+    expect(sendButton().disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop APU' }))
+    expect(sendButton().disabled).toBe(false)
+  })
+
   it.each([
     ['Remote', RemoteControlTab, 'Stop APU'], ['Overview', OverviewTab, 'Stop APU'],
     ['Overview heater', OverviewTab, 'Turn heater off'], ['Heater', HeaterTab, 'Turn off'],

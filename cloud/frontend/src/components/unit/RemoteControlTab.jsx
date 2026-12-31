@@ -14,7 +14,7 @@ export default function RemoteControlTab({ tele, unit, isDemo }) {
             {' · '}<span style={{ color: 'var(--color-text-tertiary)' }}>RPM</span> {tele.rpm}
           </div>
         )}
-        <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={tele !== undefined && isStale(tele)} />
+        <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={isStale(tele)} />
       </div>
 
       <div className="notice">

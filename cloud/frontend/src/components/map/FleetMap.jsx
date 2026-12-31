@@ -27,7 +27,8 @@ function pinIcon(tone, extra = '', label = '') {
 
 // Fit all pins once, then pan on every focus request. `focus` is
 // { unit, n } with n bumped per request, so asking to show the unit that is
-// already selected still pans (a plain `selected` value wouldn't change).
+// already selected still pans (a plain `selected` value wouldn't change). An
+// optional `at` { lat, lon } is used instead of the pin's position.
 function Viewport({ pins, focus }) {
   const map = useMap()
   const fitted = useRef(false)
@@ -38,7 +39,7 @@ function Viewport({ pins, focus }) {
     else map.fitBounds(pins.map((p) => [p.lat, p.lon]), { padding: [40, 40] })
   }, [pins, map])
   useEffect(() => {
-    const p = focus && pins.find((x) => x.unit === focus.unit)
+    const p = focus && (focus.at || pins.find((x) => x.unit === focus.unit))
     if (p) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 9))
   }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
   return null

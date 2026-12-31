@@ -24,4 +24,15 @@ describe('ConfirmDialog', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(onCancel).not.toHaveBeenCalled()
   })
+
+  it('a failure is an alert, with the action offered again', () => {
+    show({ error: 'boom' })
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't send: boom")
+    expect(screen.getByRole('button', { name: 'Send again' }).disabled).toBe(false)
+  })
+
+  it('a failure is not shown during the next attempt', () => {
+    show({ error: 'boom', pending: true })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })

@@ -1,8 +1,8 @@
-import { useState } from 'react'
 import { IconInfoCircle } from '@tabler/icons-react'
 import { useCommand } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
+import { useConfirm } from '../../components/useConfirm.js'
 import { startBlock } from './gates.js'
 
 // APU start/stop buttons + crank confirmation, shared by the Remote tab and
@@ -12,7 +12,8 @@ import { startBlock } from './gates.js'
 export default function ApuControls({ tele, unit, isDemo, offline = false, stacked = false, extra = null }) {
   const command = useCommand()
   const { allowed, reason } = useCan('apu')
-  const [confirm, setConfirm] = useState(null) // { unit, title, body, cmd, danger }
+  const confirm = useConfirm(command)
+  const asked = confirm.asked // { unit, title, body, cmd, danger }
 
   const disabledReason = isDemo ? 'Demo units can’t be controlled. Actions are shown for reference.' : allowed ? '' : reason
   const disabled = !!disabledReason
@@ -23,8 +24,7 @@ export default function ApuControls({ tele, unit, isDemo, offline = false, stack
   // guard keys on the reported mode, not a single running flag.
   const mode = tele && tele.mode
 
-  const ask = (title, body, cmd, danger) => setConfirm({ unit, title, body, cmd, danger })
-  const run = () => command.mutate({ unit: confirm.unit, body: confirm.cmd }, { onSettled: () => setConfirm(null) })
+  const ask = (title, body, cmd, danger) => confirm.ask({ unit, title, body, cmd, danger })
 
   const note = startReason || 'Every action asks you to confirm before it is sent to the unit.'
 
@@ -67,15 +67,13 @@ export default function ApuControls({ tele, unit, isDemo, offline = false, stack
       {!noteAbove && noteEl}
 
       <ConfirmDialog
-        open={!!confirm}
-        title={confirm?.title}
-        body={confirm?.body}
+        {...confirm.dialog}
+        title={asked?.title}
+        body={asked?.body}
         confirmLabel="Send"
-        danger={confirm?.danger}
-        confirmDisabled={confirm?.cmd.apu_command === 'stop' ? disabledReason : startReason}
-        pending={command.isPending}
-        onConfirm={run}
-        onCancel={() => setConfirm(null)}
+        danger={asked?.danger}
+        confirmDisabled={asked?.cmd.apu_command === 'stop' ? disabledReason : startReason}
+        onConfirm={() => confirm.send({ unit: asked.unit, body: asked.cmd })}
       />
     </>
   )

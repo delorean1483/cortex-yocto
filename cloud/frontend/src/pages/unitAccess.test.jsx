@@ -482,32 +482,18 @@ describe('Maintenance: the form around a save', () => {
   })
 })
 
-// The dialog ends with its request, so the page can be used again.
-describe('a refused request ends its confirmation', () => {
-  beforeEach(() => {
-    h.api.getLatest.mockImplementation(async () => ({ link: null, latest: {
-      ts: Date.now(), error_n: 0, mode: 'off', heater_present: true, heater_state: 'off',
-      apu_fw_version: 10104, apu_bundled_fw_version: 10105,
-    } }))
-    h.api.getReleases.mockResolvedValue({ releases: ['1.2.84'], latest: '1.2.84' })
+// Its error shows on the page; for the other confirmations: sendFailure.test.jsx.
+describe('a refused reboot', () => {
+  it('ends its confirmation, so the page can be used again', async () => {
     h.api.getShadow.mockResolvedValue({ reported: { poll_interval_s: 10, firmware_version: '1.2.84' } })
-    for (const call of ['sendCommand', 'setConfig', 'clearLocation']) h.api[call] = vi.fn(() => refuse(500, 'boom'))
-  })
-  it.each([
-    ['remote', UnitDetailPage, '/units/A?tab=remote', 'Start climate', 'sendCommand'],
-    ['overview heater', UnitDetailPage, '/units/A', 'Turn heater on', 'sendCommand'],
-    ['heater', UnitDetailPage, '/units/A?tab=heater', 'Turn on', 'sendCommand'],
-    ['OTA push', UnitDetailPage, '/units/A?tab=firmware', 'Push OTA update', 'sendCommand'],
-    ['APU flash', UnitDetailPage, '/units/A?tab=firmware', 'Flash APU firmware', 'sendCommand'],
-    ['reboot', SystemConfigPage, '/', 'Reboot unit', 'setConfig'],
-    ['map removal', FleetMapPage, '/', 'Remove location for A', 'clearLocation'],
-  ])('%s', async (_name, Page, entry, action, call) => {
-    await open(Page, entry)
-    fireEvent.click(screen.getByRole('button', { name: action }))
+    h.api.setConfig = vi.fn(() => refuse(500, 'boom'))
+    await open(SystemConfigPage)
+    fireEvent.click(screen.getByRole('button', { name: 'Reboot unit' }))
     fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button').at(-1))
     await settle()
-    expect(h.api[call]).toHaveBeenCalledTimes(1)
+    expect(h.api.setConfig).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByRole('button', { name: action }).disabled).toBe(false)
+    expect(screen.getByText("Couldn't request a reboot: boom")).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reboot unit' }).disabled).toBe(false)
   })
 })

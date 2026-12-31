@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import {
   IconAlertTriangle, IconAlertCircle, IconCircleCheck, IconWifiOff,
   IconBattery2, IconTemperature, IconGauge, IconFlame,
@@ -10,6 +9,7 @@ import {
 import { useCommand, useShadow } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
+import { useConfirm } from '../../components/useConfirm.js'
 import ApuControls from './ApuControls.jsx'
 import { heaterBlock } from './gates.js'
 import NoTelemetry from './NoTelemetry.jsx'
@@ -67,28 +67,31 @@ function Group({ id, title, Icon, badge, children }) {
   )
 }
 
+// Mounted with or without a heater, so a running request keeps its dialog.
 function HeaterToggle({ tele, unit, isDemo }) {
   const command = useCommand()
   const can = useCan('heater')
-  const [confirm, setConfirm] = useState(null) // { unit, on } as when it opened; `on` is what to switch to
+  const present = !!tele.heater_present
+  const confirm = useConfirm(command, present)
+  const asked = confirm.asked // { unit, on } as when it opened; `on` is what to switch to
   const ext = heaterExt(tele)
   const on = ext ? !['off', 'fault', 'detecting'].includes(tele.heater_phase) : tele.heater_state !== 'off'
   const block = (start) => heaterBlock({ tele, can, isDemo, start })
 
   return (
     <>
-      <button className="btn btn-lg" disabled={!!block(!on)} title={block(!on) || undefined} onClick={() => setConfirm({ unit, on: !on })}>
-        {on ? 'Turn heater off' : 'Turn heater on'}
-      </button>
+      {present && (
+        <button className="btn btn-lg" disabled={!!block(!on)} title={block(!on) || undefined} onClick={() => confirm.ask({ unit, on: !on })}>
+          {on ? 'Turn heater off' : 'Turn heater on'}
+        </button>
+      )}
       <ConfirmDialog
-        open={!!confirm}
-        title={confirm?.on ? 'Turn heater ON' : 'Turn heater OFF'}
-        body={`${confirm?.on ? 'Start' : 'Stop'} the diesel heater on ${confirm?.unit}?`}
+        {...confirm.dialog}
+        title={asked?.on ? 'Turn heater ON' : 'Turn heater OFF'}
+        body={`${asked?.on ? 'Start' : 'Stop'} the diesel heater on ${asked?.unit}?`}
         confirmLabel="Send"
-        confirmDisabled={confirm && block(confirm.on)}
-        pending={command.isPending}
-        onConfirm={() => command.mutate({ unit: confirm.unit, body: { heater: { on: confirm.on ? 1 : 0 } } }, { onSettled: () => setConfirm(null) })}
-        onCancel={() => setConfirm(null)}
+        confirmDisabled={asked && block(asked.on)}
+        onConfirm={() => confirm.send({ unit: asked.unit, body: { heater: { on: asked.on ? 1 : 0 } } })}
       />
     </>
   )
@@ -160,7 +163,7 @@ export default function OverviewTab({ tele: latest, unit, isDemo, onOpenTab }) {
           <section className="group" aria-labelledby="g-actions">
             <h3 id="g-actions" className="group-hd" style={{ margin: 0 }}>Quick actions</h3>
             <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={view.stale} stacked
-              extra={heater ? <HeaterToggle tele={tele} unit={unit} isDemo={isDemo} /> : null} />
+              extra={<HeaterToggle tele={tele} unit={unit} isDemo={isDemo} />} />
           </section>
           <Group id="g-info" title="Unit info">
             <Row label="Machine hours" sm>{fmt.hours(tele.machine_hrs)}</Row>

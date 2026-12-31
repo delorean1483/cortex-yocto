@@ -265,6 +265,17 @@ describe('FleetMapPage', () => {
       expect(screen.getByRole('status').textContent).toMatch(/^T-1's location is saved, but/)
     })
 
+    it('a save pans to the position saved, which the list may not have yet', () => {
+      state.locations = []
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Set location for T-1' }))
+      fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '1' } })
+      fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '2' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save location' }))
+      act(() => state.setMutate.mock.calls[0][1].onSuccess({ unit_synced: true }))
+      expect(state.mapProps.focus).toMatchObject({ unit: 'T-1', at: { lat: 1, lon: 2 } })
+    })
+
     it('an error shows in its own form', () => {
       state.setMutate = vi.fn((_v, opts) => opts.onError(new Error('refused')))
       renderPage()
