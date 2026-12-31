@@ -17,6 +17,14 @@ const OFF = {
   heater_state_seconds: 0, heater_valid_frames: 0, heater_checksum_failures: 0, heater_transport_errors: 0,
 }
 
+describe('HeaterTab with no telemetry', () => {
+  it('waits, rather than saying there is no heater', () => {
+    render(<HeaterTab tele={{ link: { apu: 'ok', heartbeat_ts: Date.now() } }} unit="APU-1" isDemo={false} />)
+    expect(screen.getByText('Waiting for telemetry…')).toBeTruthy()
+    expect(screen.queryByText(/No heater detected/)).toBeNull()
+  })
+})
+
 describe('HeaterTab control', () => {
   it('turns the heater on with confirm', () => {
     mutate.mockClear()

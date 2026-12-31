@@ -244,6 +244,15 @@ describe('DashboardPage table view', () => {
     expect(within(row).getByText('2 h ago')).toBeTruthy()
   })
 
+  it('does not call a unit with only an APU link "Not reporting"', () => {
+    state.latest['APU-1'] = { link: { apu: 'ok', since: null, heartbeat_ts: Date.now() } }
+    renderPage()
+    showTable()
+    const row = bodyRows().find((r) => within(r).queryByText('APU-1'))
+    expect(within(row).getByText('No recent data')).toBeTruthy()
+    expect(within(row).queryByText('Not reporting')).toBeNull()
+  })
+
   it('applies the count-tile filter to the table', () => {
     renderPage()
     showTable()

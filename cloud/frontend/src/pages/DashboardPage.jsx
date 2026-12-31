@@ -150,7 +150,7 @@ function UnitTable({ rows, now }) {
           <tbody>
             {rows.map(({ u, tele, view }) => {
               const err = view?.tone === 'err'
-              const detail = !view ? 'Loading…' : (view.tone === 'off' && tele ? 'Not reporting' : view.headline)
+              const detail = !view ? 'Loading…' : (view.tone === 'off' && tele?.ts != null ? 'Not reporting' : view.headline)
               // Last-known readings of a unit that stopped reporting are history, not current state.
               const num = view?.stale && tele ? 'num utbl-stale' : 'num'
               return (

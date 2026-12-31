@@ -25,8 +25,12 @@ function bannerCopy(tele, view) {
   const running = engineRunning(tele)
   const engine = `engine ${running ? `running at ${rpmText(tele.rpm)}` : 'off'} · cabin ${fmt.tempF(tele.cabin_temp_f)}`
   const context = `Mode ${modeLabel(tele).toLowerCase()} · ${engine}`
+  // No ts: only the APU-link report, so there are no values to speak of.
+  const empty = tele.ts == null
   if (view.status === 'No APU data') return { title: view.headline,
-    sub: 'The unit is online but its APU controller is not answering. Values below are the last ones received. Check the APU controller’s power and its cable to the unit.',
+    sub: `The unit is online but its APU controller is not answering. ${empty ? '' : 'Values below are the last ones received. '}Check the APU controller’s power and its cable to the unit.`,
+    tab: ['history', 'View history'] }
+  if (empty) return { title: view.headline, sub: 'Nothing has been received from this unit recently.',
     tab: ['history', 'View history'] }
   if (view.stale) return { title: 'Offline: not reporting', sub: 'Values below are the last ones received.', tab: ['history', 'View history'] }
   if (view.tone === 'err') return { title: view.headline, sub: context, tab: ['history', 'View fault history'] }
@@ -121,7 +125,7 @@ export default function OverviewTab({ tele, unit, isDemo, onOpenTab }) {
         <div className="ov-groups">
           <Group id="g-power" title="Power" Icon={IconBattery2}>
             <Row label="Battery" color={lowBatt ? 'var(--warn)' : undefined}>{fmt.volts(tele.batt_v)}</Row>
-            <Row label="Ignition">{tele.ignition ? 'On' : 'Off'}</Row>
+            <Row label="Ignition">{tele.ignition == null ? '—' : tele.ignition ? 'On' : 'Off'}</Row>
             <Row label="Mode">{modeLabel(tele)}</Row>
           </Group>
           <Group id="g-climate" title="Climate" Icon={IconTemperature}>

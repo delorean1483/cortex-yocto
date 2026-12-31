@@ -1,7 +1,7 @@
 import { diagOutputs } from '../../api/contract.js'
 
 export default function ComponentTestTab({ tele }) {
-  if (!tele) return <div className="notice">Waiting for telemetry…</div>
+  if (!tele || (tele.link && tele.ts == null)) return <div className="notice">Waiting for telemetry…</div>
 
   const outputs = diagOutputs(tele.diag_outputs)
 

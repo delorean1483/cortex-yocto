@@ -38,7 +38,7 @@ export default function HeaterTab({ tele, unit, isDemo }) {
     }
   }, [pending, baseSeq, seq])
 
-  if (!tele) return <div className="notice">Waiting for telemetry…</div>
+  if (!tele || (tele.link && tele.ts == null)) return <div className="notice">Waiting for telemetry…</div>
   if (!tele.heater_present) return <div className="notice">No heater detected on this unit.</div>
 
   const flags = heaterFlags(tele.heater_flags)

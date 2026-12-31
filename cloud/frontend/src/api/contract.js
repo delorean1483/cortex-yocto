@@ -286,7 +286,7 @@ export function apuSilent(tele, now = Date.now()) {
 // /latest response -> the telemetry row with the shadow's APU-link report on it
 // as `link`, so every unitView() caller sees it. A unit whose APU has been
 // silent for over a day has no telemetry row in range but still gets an
-// object, so it reads "No APU data" rather than "No data".
+// object, so it reads "No APU data" rather than "Offline".
 export function latestWithLink(d) {
   if (!d) return d
   if (!d.link) return d.latest ?? null
