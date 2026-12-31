@@ -139,8 +139,9 @@ terraform plan -out=tfplan
 ```
 
 Read the plan. Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
-routes, point-in-time recovery and deletion protection on existing tables, and
-in-place changes to the Cognito user pool and client.
+routes, point-in-time recovery and deletion protection on existing tables, the
+daily keep-awake call (an EventBridge rule, its target and a Lambda permission),
+and in-place changes to the Cognito user pool and client.
 
 > **Stop if the plan replaces or destroys anything, or changes anything not
 > listed above**, above all the InfluxDB server, a table, the user pool or the

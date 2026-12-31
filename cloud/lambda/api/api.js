@@ -1168,8 +1168,16 @@ async function dispatch(event) {
   return HANDLERS[routeKey](event, access, unit);
 }
 
+// The daily EventBridge call that keeps this Lambda from going Inactive
+// (terraform/keep_awake.tf). API Gateway sets the top level of its events itself
+// and always adds a requestContext, so no request can look like this.
+const KEEP_AWAKE_SOURCE = 'ecofleet.keep-awake';
+const isKeepAwake = (event) =>
+  event.source === KEEP_AWAKE_SOURCE && event.requestContext === undefined;
+
 exports.handler = async (event) => {
   try {
+    if (isKeepAwake(event)) return { ok: true };
     return await dispatch(event);
   } catch (e) {
     if (e instanceof ApiError) return err(e.status, e.message);
