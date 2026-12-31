@@ -87,18 +87,27 @@ const resp = (status, body) => ({
 });
 const err = (status, message) => resp(status, { error: message });
 
+// Thrown to end a request with that status and message. Any other error is a
+// 500: libraries set a status on theirs too, and it isn't the caller's.
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 // ── Auth middleware ───────────────────────────────────────────────────────────
 async function authenticate(event) {
   const authHeader = (event.headers || {})['authorization'] ||
                      (event.headers || {})['Authorization'] || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) throw Object.assign(new Error('Missing Bearer token'), { statusCode: 401 });
+  if (!token) throw new ApiError(401, 'Missing Bearer token');
 
   const secret = await getJwtSecret();
   try {
     return jwt.verify(token, secret); // returns { email, role, sub, iat, exp }
   } catch (e) {
-    throw Object.assign(new Error('Invalid or expired token'), { statusCode: 401 });
+    throw new ApiError(401, 'Invalid or expired token');
   }
 }
 
@@ -142,7 +151,7 @@ function identityFromIdToken(idToken) {
 // Its role is only for the dashboard's menus; every request looks the role up.
 async function issueToken(idToken) {
   const { email, verified } = identityFromIdToken(idToken);
-  if (!verified) throw Object.assign(new Error('Email not verified'), { statusCode: 403 });
+  if (!verified) throw new ApiError(403, 'Email not verified');
   const { role } = await resolveAccess(email, accessIo);
   const secret = await getJwtSecret();
   return jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
@@ -401,7 +410,8 @@ const ALLOWED_CONFIG_KEYS = new Set(['poll_interval_s', 'report_mode', 'firmware
 
 async function handleSetConfig(event, access, unit) {
   const { config } = JSON.parse(event.body); // parsed once already, for its unit
-  if (!config || typeof config !== 'object') return err(400, 'config object required');
+  if (!config || typeof config !== 'object' || Array.isArray(config) || !Object.keys(config).length)
+    return err(400, 'config object required');
 
   const badKeys = Object.keys(config).filter(k => !ALLOWED_CONFIG_KEYS.has(k));
   if (badKeys.length) return err(400, `Unknown config key(s): ${badKeys.join(', ')}`);
@@ -883,7 +893,7 @@ exports.handler = async (event) => {
   try {
     return await dispatch(event);
   } catch (e) {
-    if (e.statusCode) return err(e.statusCode, e.message);
+    if (e instanceof ApiError) return err(e.status, e.message);
     console.error('Unhandled error:', e);
     return err(500, 'Internal server error');
   }

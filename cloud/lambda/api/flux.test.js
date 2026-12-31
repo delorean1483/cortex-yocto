@@ -72,13 +72,30 @@ const at = (q, stage) => q.indexOf(stage);
   assert.throws(() => seriesFlux('U', '-7d', '0m'), /every/, 'zero-length bucket');
   assert.throws(() => seriesFlux('U', '-7d', '30s'), /every/, 'sub-minute buckets not offered');
   assert.throws(() => seriesFlux('U', '-1h) |> drop(', '1m'), /start/, 'range start is validated');
-  assert.ok(seriesFlux('A"B', '-1h', '1m').includes('r.unit == "AB"'), 'quote stripped');
 }
 
-// ── injection guard: quotes stripped from the unit id, range must be relative ─
+// ── the unit is an escaped string literal, so the query names exactly that unit ─
 {
-  assert.ok(!latestFlux('A"B').includes('A"B'), 'quote stripped');
-  assert.ok(latestFlux('A"B').includes('r.unit == "AB"'));
+  const queries = {
+    latest: latestFlux,
+    telemetry: (u) => telemetryFlux(u, '-1h', 5),
+    series: (u) => seriesFlux(u, '-1h', '1m'),
+    faults: (u) => faultsFlux(u, '-1d', 5),
+  };
+  for (const [unit, literal] of [
+    ['A"B', String.raw`"A\"B"`],
+    ['A\\B', String.raw`"A\\B"`],
+    ['A\\', String.raw`"A\\"`],
+    ['A${B}', '"A\\${B}"'],
+    ['A$B{C}$', '"A$B{C}$"'],
+    ['\\"${x}\\${y}" or true', '"\\\\\\"\\${x}\\\\\\${y}\\" or true"'],
+  ]) {
+    for (const [name, flux] of Object.entries(queries)) {
+      const units = flux(unit).match(/r\.unit == .*(?=\)$)/gm);
+      assert.strictEqual(units.length, name === 'series' ? 2 : 1, name);
+      for (const u of units) assert.strictEqual(u, `r.unit == ${literal}`, `${name} ${unit}`);
+    }
+  }
   assert.throws(() => telemetryFlux('U', '-1h) |> drop(', 10), /start/, 'range start is validated');
   assert.ok(telemetryFlux('U', '-7d', 10).includes('range(start: -7d)'));
 }
@@ -100,7 +117,6 @@ const at = (q, stage) => q.indexOf(stage);
   assert.ok(at(q, '|> group()') < at(q, '|> sort(columns: ["_time"], desc: true)'));
   assert.ok(/limit\(n: 100\)/.test(q));
   assert.throws(() => faultsFlux('U', '-7d) |> drop(', 10), /start/, 'range start is validated');
-  assert.ok(faultsFlux('A"B', '-1d', 5).includes('r.unit == "AB"'), 'quote stripped');
 }
 
 // ── clampLimit: query-string limits can't produce NaN or runaway queries ────

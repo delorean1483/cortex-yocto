@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const jwt = require('jsonwebtoken');
+const { HttpError } = require('@influxdata/influxdb-client');
 const { makeApi, TABLES, JWT_SECRET } = require('./harness.test');
 const { ROUTE_RULES } = require('./route-rules');
 const { visibleUnits } = require('./access');
@@ -31,8 +32,10 @@ const SEES = { admin: REAL, 'fm-A': ['A1', 'A2'], 'maint-A': ['A1', 'A2'], 'eu-A
 const ROLE = { admin: 'admin', 'fm-A': 'fm', 'maint-A': 'maint', 'eu-A1': 'eu', ghost: 'eu' };
 const PEOPLE = Object.keys(SEES);
 const NON_ADMINS = PEOPLE.filter((p) => p !== 'admin');
-// No unit has these exact names; the last ones only resemble A1.
-const MADE_UP = ['NOPE-1', 'APU-DEMO-01', 'B"1', 'a1', ' A1', 'A1 ', 'A1,B1', 'constructor'];
+// Too many bytes for a DynamoDB key, though not too many characters.
+const TOO_LONG = 'é'.repeat(1025);
+// No unit has these exact names; some only resemble A1.
+const MADE_UP = ['NOPE-1', 'APU-DEMO-01', 'B"1', 'a1', ' A1', 'A1 ', 'A1,B1', 'constructor', TOO_LONG];
 
 const shadow = { state: { reported: { firmware_version: '1.2.84' } } };
 const world = (options) => makeApi({
@@ -203,6 +206,14 @@ async function muted(fn) {
     }
   });
 
+  await check('a name too long for a DynamoDB key is a 404 for an admin too', async () => {
+    const api = world();
+    for (const route of UNIT_ROUTES) {
+      assert.deepStrictEqual(reply(await send(api, route, 'admin', TOO_LONG)), NOT_FOUND, route[0]);
+    }
+    onlyAccessReads(api);
+  });
+
   await check('a missing unit is a 400 for everyone', async () => {
     const api = world();
     const message = { path: 'unit path parameter required', query: 'unit query parameter required', body: 'unit required' };
@@ -269,6 +280,39 @@ async function muted(fn) {
       assert.equal((await write(api, attempt, 'eu-A1', 'A1')).status, 403, attempt[0]);
       assert.deepStrictEqual([updates(api), api.db.items(TABLES.locations)], [[], before], attempt[0]);
     }
+  });
+
+  await check('maint-A can tune A1, and cannot start it, update it or locate it', async () => {
+    const api = located();
+    const before = api.db.items(TABLES.locations);
+    for (const attempt of [
+      ['POST /fleet/units/{unit}/command', { apu_command: 'stop' }],
+      ['POST /fleet/units/{unit}/command', { firmware_target: '1.2.84' }],
+      ['POST /fleet/config', { config: { firmware_target: '1.2.84' } }],
+      ['POST /fleet/config', { config: { poll_interval_s: 10, reboot: true } }],
+      ['PATCH /fleet/units/{unit}/location', { lat: 1, lon: 2 }],
+      ['DELETE /fleet/units/{unit}/location', {}],
+    ]) {
+      assert.equal((await write(api, attempt, 'maint-A', 'A1')).status, 403, JSON.stringify(attempt));
+    }
+    assert.deepStrictEqual([api.calls.iot, api.db.items(TABLES.locations)], [[], before]);
+
+    const tuned = await write(api, ['POST /fleet/config', { config: { poll_interval_s: 10 } }], 'maint-A', 'A1');
+    assert.equal(tuned.status, 200);
+    assert.deepStrictEqual(updates(api), ['gobi-apu-A1']);
+    assert.deepStrictEqual(JSON.parse(api.calls.iot[0].input.payload), { state: { desired: { poll_interval_s: 10 } } });
+  });
+
+  await check('a config that is not an object with settings is a 400 for every role', async () => {
+    const api = world();
+    for (const person of PEOPLE.filter((p) => SEES[p].includes('A1'))) {
+      for (const config of [undefined, null, {}, [], [1], [{ poll_interval_s: 10 }], 'eco', 7, true]) {
+        const res = await api.call('POST /fleet/config', { as: person, body: { unit: 'A1', config } });
+        assert.deepStrictEqual([res.status, res.body], [400, { error: 'config object required' }],
+          `${person} ${JSON.stringify(config)}`);
+      }
+    }
+    onlyAccessReads(api);
   });
 
   await check('maintenance is written by admin, fm and maint, and not by eu', async () => {
@@ -370,6 +414,25 @@ async function muted(fn) {
       }
     }
     onlyAccessReads(api);
+  });
+
+  await check('an InfluxDB error is a logged 500, whatever status it carries', async () => {
+    const api = world({ influxRows: () => { throw new HttpError(401, 'Unauthorized', 'influx says no'); } });
+    let queried = 0;
+    for (const route of PROTECTED.filter(isRead)) {
+      resetCalls(api);
+      const logged = [];
+      const original = console.error;
+      console.error = (...args) => logged.push(args);
+      let res;
+      try { res = await send(api, route, 'admin'); } finally { console.error = original; }
+      if (!api.calls.influx.length) continue;
+      queried++;
+      assert.deepStrictEqual(reply(res), SERVER_ERROR, route[0]);
+      assert.equal(logged.length, 1, route[0]);
+      assert.match(String(logged[0][1]), /influx says no|Unauthorized/, route[0]);
+    }
+    assert.ok(queried >= 5, `only ${queried} routes query InfluxDB`);
   });
 
   // ── The reads behind unit lists ─────────────────────────────────────────────

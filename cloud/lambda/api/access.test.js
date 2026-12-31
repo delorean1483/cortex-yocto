@@ -128,6 +128,18 @@ const U = (role, fleet_id, units) => ({ email: 'x', role, fleet_id, units });
     assert.equal(await canSeeUnit(await resolveAccess('admin', io), 'NEW', io), true);
   });
 
+  await check('a name too long to be a units-table key is seen by nobody, and not read', async () => {
+    const users = { ...USERS, long: U('eu', 'A', ['é'.repeat(1025)]) };
+    for (const [unit, fits] of [['x'.repeat(2048), true], ['x'.repeat(2049), false], ['é'.repeat(1024), true], ['é'.repeat(1025), false]]) {
+      const io = memoryIo({ users, units: { [unit]: 'A' } });
+      const label = `${unit[0]} x ${unit.length}`;
+      assert.equal(await canSeeUnit(await resolveAccess('fm-A', io), unit, io), fits, label);
+      assert.equal(reads(io).length, fits ? 1 : 0, label);
+      assert.equal(await canSeeUnit(await resolveAccess('admin', io), unit, io), fits, label);
+      if (!fits) assert.equal(await canSeeUnit(await resolveAccess('long', io), unit, io), false, label);
+    }
+  });
+
   await check('canSeeUnit uses the fleet the unit is in at the time of the call', async () => {
     const units = { A1: 'A' };
     const io = memoryIo({ users: USERS, units });

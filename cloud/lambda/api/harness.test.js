@@ -159,11 +159,19 @@ function expressionScope(input) {
   };
 }
 
+const KEY_BYTES = 2048;
+function checkKeySize(value) {
+  if (typeof value === 'string' && Buffer.byteLength(value) > KEY_BYTES) {
+    throw invalid(`Size of hashkey has exceeded the maximum size limit of ${KEY_BYTES} bytes`);
+  }
+}
+
 function checkKey(table, key) {
   const attrs = KEYS[table];
   const ok = Object.keys(key || {}).length === attrs.length
     && attrs.every((k) => (typeof key[k] === 'string' && key[k]) || typeof key[k] === 'number');
   if (!ok) throw invalid('The provided key element does not match the schema');
+  checkKeySize(key[attrs[0]]);
 }
 
 function checkCondition(expression, scope, item) {
@@ -284,6 +292,7 @@ const DDB = {
     const scope = expressionScope(input);
     if (scope.name(m[1]) !== hash) throw invalid(`Query condition missed key schema element: ${hash}`);
     const wanted = scope.value(m[2]);
+    checkKeySize(wanted);
     scope.done();
 
     const items = db.items(table).filter((i) => i[hash] === wanted);
@@ -831,6 +840,20 @@ async function selfCheck() {
       [new ScanCommand({ TableName, FilterExpression: 'x' }), /does not support/],
     ]) await assert.rejects(sendIn(world, command), problem);
     assert.deepStrictEqual(world.db.items(TableName), [A1]);
+  });
+
+  await check('a partition key may have 2048 bytes and no more', async () => {
+    const world = makeWorld();
+    const commands = (unit) => [
+      new PutCommand({ TableName, Item: { unit } }),
+      new GetCommand({ TableName, Key: { unit } }),
+      new QueryCommand({
+        TableName: TABLES.maintenance, KeyConditionExpression: '#u = :u',
+        ExpressionAttributeNames: { '#u': 'unit' }, ExpressionAttributeValues: { ':u': unit },
+      }),
+    ];
+    for (const command of commands('é'.repeat(1024))) await sendIn(world, command);
+    for (const command of commands('é'.repeat(1025))) await assert.rejects(sendIn(world, command), /size limit of 2048/);
   });
 
   await check('update sets and removes, and honours its condition', async () => {

@@ -14,6 +14,9 @@
 
 const { normalizePerson, personCanSee } = require('./unit-access');
 
+// DynamoDB refuses a longer partition key, so no unit has a longer name.
+const UNIT_NAME_MAX_BYTES = 2048;
+
 const fleetIdOf = (item) => (item && item.fleet_id) || null;
 
 async function resolveAccess(email, io) {
@@ -23,6 +26,7 @@ async function resolveAccess(email, io) {
 }
 
 async function canSeeUnit(access, unit, io) {
+  if (Buffer.byteLength(unit) > UNIT_NAME_MAX_BYTES) return false;
   if (access.all) return true;
   return personCanSee(access, unit, fleetIdOf(await io.getUnit(unit)));
 }
