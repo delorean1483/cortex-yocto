@@ -16,7 +16,8 @@ import FleetMapPage from './FleetMapPage.jsx'
 
 const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) })
 const never = () => new Promise(() => {})
-const UNKNOWN = 'No answer from the server. It may or may not have been sent. Check the unit before trying again.'
+const MAYBE = 'It may or may not have been sent. Check before trying again.'
+const UNKNOWN = `No answer from the server. ${MAYBE}`
 
 const net = {}         // answers by kind of request
 let writes             // every change sent: { method, path, body }
@@ -91,7 +92,7 @@ describe.each(ACTIONS)('%s', (_name, entry, action, sent) => {
     const [title, body] = [...dialog().children].map((el) => el.textContent)
     net.write = () => json({ error: 'boom' }, 500)
     await send()
-    expect(alertText()).toBe("Couldn't send: boom")
+    expect(alertText()).toBe(`Couldn't send: boom. ${MAYBE}`)
     expect([...dialog().children].slice(0, 2).map((el) => el.textContent)).toEqual([title, body])
     expect(button('Cancel').disabled).toBe(false)
     expect(screen.queryByText(/queued|Pending|Applied/)).toBeNull()
@@ -168,7 +169,7 @@ describe('sending again', () => {
       net.latest = never
       await settle(70000)
       expect(within(dialog()).getByText(/^Unit is offline/)).toBeTruthy()
-      expect(alertText()).toBe("Couldn't send: boom")
+      expect(alertText()).toBe(`Couldn't send: boom. ${MAYBE}`)
       expect(button('Send again').disabled).toBe(true)
     })
 
@@ -200,7 +201,7 @@ describe('a heater that is no longer reported', () => {
     expect(button('Sending…').disabled).toBe(true)
     answer(await json({ error: 'boom' }, 500))
     await settle()
-    expect(alertText()).toBe("Couldn't send: boom")
+    expect(alertText()).toBe(`Couldn't send: boom. ${MAYBE}`)
     expect(within(dialog()).getByText('No heater is reported on this unit.')).toBeTruthy()
     expect(button('Send again').disabled).toBe(true)
     fireEvent.click(button('Cancel'))

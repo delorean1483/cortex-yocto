@@ -117,7 +117,8 @@ export function useSetLocation() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ unit, lat, lon, label }) => api.setLocation(unit, { lat, lon, label }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['locations'] }) },
+    // Also after a failure: it may still have been made.
+    onSettled: () => { qc.invalidateQueries({ queryKey: ['locations'] }) },
   })
 }
 
@@ -125,7 +126,8 @@ export function useClearLocation() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (unit) => api.clearLocation(unit),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['locations'] }) },
+    // Also after a failure: it may still have been made.
+    onSettled: () => { qc.invalidateQueries({ queryKey: ['locations'] }) },
   })
 }
 
@@ -207,7 +209,7 @@ export function useSetUnitFleet() {
       try {
         return await api.setUnitFleet(unit, fleetId)
       } catch (e) {
-        if (!e.status || e.status >= 500) onNoAnswer?.()
+        if (e.unsure) onNoAnswer?.()
         throw e
       }
     },
@@ -290,7 +292,7 @@ export function useUpdateUser() {
       try {
         return await api.updateUser(email, access)
       } catch (e) {
-        if (!e.status || e.status >= 500) onNoAnswer?.()
+        if (e.unsure) onNoAnswer?.()
         throw e
       }
     },

@@ -48,7 +48,7 @@ export default function MaintenancePage() {
   // The unit the open form is for: it never moves to a unit the person didn't pick.
   const [formUnit, setFormUnit] = useState(null)
   const showForm = !!unit && formUnit === unit
-  const [saved, setSaved]     = useState(0) // records added here; each one re-reads the list
+  const [saved, setSaved]     = useState(0) // saves made here, or that may have been; each re-reads the list
   const [msg, setMsg]         = useState(null) // { unit, ok, text }: shown with its unit only
   const [typeFilter, setTypeFilter] = useState('all')
   const { data: latest } = useUnitLatest(unit)
@@ -102,6 +102,7 @@ export default function MaintenancePage() {
       }
     } catch (err) {
       setMsg({ unit, ok: false, text: `Couldn't save the record: ${err.message}` })
+      if (err.unsure && shownUnit.current === unit) setSaved(n => n + 1)
     } finally {
       setSubmitting(false)
     }

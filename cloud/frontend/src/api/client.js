@@ -47,7 +47,7 @@ const TOO_LONG = 'The server took too long to answer.'
 const OFFLINE = "You're offline. Check your internet connection and try again."
 const NOT_RENEWED = "Couldn't renew your sign-in. Check your connection and try again."
 const SESSION_CHANGED = 'The sign-in changed before the server answered.'
-const MAYBE_SENT = 'It may or may not have been sent. Check the unit before trying again.'
+const MAYBE_SENT = 'It may or may not have been sent. Check before trying again.'
 
 const offline = () => navigator.onLine === false
 
@@ -110,9 +110,6 @@ function expire() {
   throw Object.assign(new Error('Session expired'), { expired: true })
 }
 
-// Statuses from between here and the API: they don't say what the API did.
-const isGatewayError = (status) => status >= 502 && status <= 504
-
 // Sends `call` once. `call.unsure` is whether the change may have been made
 // without an answer to say so.
 async function send(call, signal) {
@@ -149,28 +146,32 @@ async function request(call, signal) {
     res = await send(call, signal)
   }
 
-  // The server's message and status, so a page can show them.
+  // The server's message and status, so a page can show them. A write that
+  // failed with 500 or more may have been made before it failed.
   if (!res.ok) {
-    const unsure = call.unsure && isGatewayError(res.status)
-    const data = unsure ? null : await res.json().catch(() => null)
-    call.unsure = unsure
-    throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status })
+    call.status = res.status
+    const data = await res.json().catch(() => null)
+    throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { serverText: data?.error })
   }
 
   return res.json()
 }
 
-// The error to show for `e`, which ended `call`.
+const asSentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`)
+
+// The error to show for `e`, which ended `call`: with the `status` of a failed
+// answer, and `unsure` if a change was sent and may have been made.
 function explain(e, call) {
   if (e.expired) return e
+  const { status, unsure } = call
   let message = e.message
-  if (e.timedOut) message = call.unsure ? NO_ANSWER : TOO_LONG
+  if (e.timedOut) message = unsure ? NO_ANSWER : TOO_LONG
   else if (call.session !== _session) message = SESSION_CHANGED
-  else if (call.unsure) message = offline() && !e.status ? "You're offline." : NO_ANSWER
-  else if (offline() && !e.status) message = OFFLINE
-  if (call.unsure) message += ` ${MAYBE_SENT}`
-  if (message === e.message) return e
-  return Object.assign(new Error(message), e.status && { status: e.status })
+  else if (unsure && e.serverText) message = asSentence(e.serverText)
+  else if (unsure) message = offline() && !status ? "You're offline." : NO_ANSWER
+  else if (offline() && !status) message = OFFLINE
+  if (unsure) message += ` ${MAYBE_SENT}`
+  return Object.assign(new Error(message, { cause: e }), status && { status }, unsure && { unsure })
 }
 
 export async function apiFetch(path, options = {}) {

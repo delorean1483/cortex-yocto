@@ -115,7 +115,7 @@ describe('the time limit', () => {
   const ok = (data) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) })
   const status = (code) => Promise.resolve({ ok: false, status: code, json: () => Promise.resolve({ error: 'Unauthorized' }) })
   const never = () => new Promise(() => {})
-  const UNKNOWN = 'No answer from the server. It may or may not have been sent. Check the unit before trying again.'
+  const UNKNOWN = 'No answer from the server. It may or may not have been sent. Check before trying again.'
   const outcome = (p) => { const o = {}; p.then((v) => { o.value = v }, (e) => { o.error = e }); return o }
   const urls = () => global.fetch.mock.calls.map(([url]) => url.replace(/^https?:\/\/[^/]+/, ''))
   let replace
@@ -262,7 +262,7 @@ describe('without a network', () => {
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     global.fetch = vi.fn(() => { online.mockReturnValue(false); return failed() })
     await expect(api.sendCommand('A', {})).rejects
-      .toThrow("You're offline. It may or may not have been sent. Check the unit before trying again.")
+      .toThrow("You're offline. It may or may not have been sent. Check before trying again.")
   })
 
   it('a read that fails while online keeps its own message', async () => {
@@ -273,7 +273,7 @@ describe('without a network', () => {
 
 const answer = (status, body) => ({ ok: status < 400, status, json: () => Promise.resolve(body) })
 const unreadable = (status) => ({ ok: status < 400, status, json: () => Promise.reject(new SyntaxError('not json')) })
-const UNSURE = 'No answer from the server. It may or may not have been sent. Check the unit before trying again.'
+const UNSURE = 'No answer from the server. It may or may not have been sent. Check before trying again.'
 const RENEW = "Couldn't renew your sign-in. Check your connection and try again."
 const lost = () => Promise.reject(new TypeError('Failed to fetch'))
 const failure = (p) => p.then(() => { throw new Error('was answered') }, (e) => e)
@@ -284,19 +284,29 @@ describe('a write whose outcome is unknown', () => {
 
   it('says so when the connection is lost, though the browser is online', async () => {
     global.fetch = vi.fn(lost)
-    expect((await failure(api.sendCommand('A', {}))).message).toBe(UNSURE)
+    expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: UNSURE, unsure: true })
   })
 
-  it.each([502, 503, 504])('says so on %i, whatever the body, and keeps the status', async (status) => {
-    for (const res of [answer(status, { error: 'Bad gateway' }), unreadable(status)]) {
+  it.each([500, 501, 502, 503, 504, 599])("says so on %i, with the server's text when there is any, and keeps the status", async (status) => {
+    const MAYBE = 'It may or may not have been sent. Check before trying again.'
+    for (const [res, message] of [
+      [answer(status, { error: 'boom' }), `boom. ${MAYBE}`],
+      [answer(status, { error: 'It broke.' }), `It broke. ${MAYBE}`],
+      [answer(status, { message: 'Internal Server Error' }), UNSURE],
+      [unreadable(status), UNSURE],
+    ]) {
       global.fetch = vi.fn(async () => res)
-      expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: UNSURE, status })
+      expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message, status, unsure: true })
     }
   })
 
-  it('says so on a 503 without waiting for its body', async () => {
+  it('keeps the status when the body never ends', async () => {
+    vi.useFakeTimers()
     global.fetch = vi.fn(async () => ({ ok: false, status: 503, json: () => new Promise(() => {}) }))
-    expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: UNSURE, status: 503 })
+    const error = failure(api.sendCommand('A', {}))
+    await vi.advanceTimersByTimeAsync(20000)
+    vi.useRealTimers()
+    expect(await error).toMatchObject({ message: UNSURE, status: 503, unsure: true })
   })
 
   it('says so when a success cannot be read', async () => {
@@ -304,22 +314,26 @@ describe('a write whose outcome is unknown', () => {
     expect((await failure(api.sendCommand('A', {}))).message).toBe(UNSURE)
   })
 
-  it.each([400, 409, 500])('is not one the server answered with %i', async (status) => {
+  it.each([400, 404, 409])('is not one the server refused with %i', async (status) => {
     global.fetch = vi.fn(async () => answer(status, { error: 'boom' }))
     expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: 'boom', status })
+    expect((await failure(api.sendCommand('A', {}))).unsure).toBeFalsy()
   })
 
   it('is not one that began offline, even if the browser is back when it fails', async () => {
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     global.fetch = vi.fn(() => { online.mockReturnValue(true); return lost() })
-    expect((await failure(api.sendCommand('A', {}))).message)
-      .toBe("You're offline. Check your internet connection and try again.")
+    const e = await failure(api.sendCommand('A', {}))
+    expect(e.message).toBe("You're offline. Check your internet connection and try again.")
+    expect(e.unsure).toBeFalsy()
   })
 
   it('is not a read or an /auth/ call', async () => {
     global.fetch = vi.fn(async () => answer(503, { error: 'busy' }))
-    expect(await failure(api.getLatest('A'))).toMatchObject({ message: 'busy', status: 503 })
-    expect(await failure(api.login('a@b.co', 'p'))).toMatchObject({ message: 'busy', status: 503 })
+    for (const e of [await failure(api.getLatest('A')), await failure(api.login('a@b.co', 'p'))]) {
+      expect(e).toMatchObject({ message: 'busy', status: 503 })
+      expect(e.unsure).toBeFalsy()
+    }
     global.fetch = vi.fn(lost)
     expect((await failure(api.login('a@b.co', 'p'))).message).toBe('Failed to fetch')
   })
@@ -432,7 +446,7 @@ describe('sessions', () => {
     held.read(answer(200, { secret: 'A' }))
     held.command(answer(200, {}))
     expect((await read).message).toBe('The sign-in changed before the server answered.')
-    expect((await write).message).toBe('The sign-in changed before the server answered. It may or may not have been sent. Check the unit before trying again.')
+    expect((await write).message).toBe('The sign-in changed before the server answered. It may or may not have been sent. Check before trying again.')
     await expectB()
   })
 
@@ -535,6 +549,7 @@ describe('sessions', () => {
       serve({ '/auth/refresh': refresh, '/command': () => answer(401, {}) })
       const errors = await Promise.all([failure(api.sendCommand('A', {})), failure(api.sendCommand('A', {}))])
       expect(errors.map((e) => e.message)).toEqual([RENEW, RENEW])
+      expect(errors.some((e) => e.unsure)).toBe(false)
       expect(calls('/command')).toHaveLength(2)
       expect(listener).not.toHaveBeenCalled()
       kept()

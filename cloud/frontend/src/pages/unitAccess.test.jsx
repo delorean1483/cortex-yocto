@@ -474,6 +474,17 @@ describe('Maintenance: the form around a save', () => {
     expect(fields().map((f) => f.value)).toEqual(['repair', 'R. Holt', 'belt'])
   })
 
+  it.each([['may have been saved: the records are read again', { unsure: true }, 2], ['was refused: they are not', { status: 400 }, 1]])(
+    'a record that %s', async (_name, more, reads) => {
+      let fail
+      await save(new Promise((_r, reject) => { fail = reject }))
+      await act(async () => fail(Object.assign(new Error('boom'), more)))
+      await settle()
+      expect(screen.getByRole('status').textContent).toBe("Couldn't save the record: boom")
+      expect(fields().map((f) => f.value)).toEqual(['repair', 'R. Holt', 'belt'])
+      expect(h.api.getMaintenance.mock.calls).toEqual(Array(reads).fill(['B', { limit: '50' }]))
+    })
+
   it('a saved record leaves its technician for the next one', async () => {
     let done
     await save(new Promise((resolve) => { done = resolve }))

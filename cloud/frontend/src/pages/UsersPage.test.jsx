@@ -33,6 +33,7 @@ const unit = (name, fleet_id) => ({ unit: name, demo: false, fleet_id, fleet_nam
 const UNITS = [unit('A1', 'FLEET-001'), unit('A2', 'FLEET-001'), unit('B1', 'FLEET-002'), unit('C1', null)]
 
 const fail = (message, status) => () => Promise.reject(Object.assign(new Error(message), { status }))
+const noAnswer = () => Promise.reject(Object.assign(new Error('No answer from the server.'), { unsure: true }))
 const later = () => {
   const d = {}
   d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject })
@@ -522,7 +523,7 @@ describe('edit access whose save got no answer', () => {
     await openEdit('driver@example.com')
     api.updateUser.mockImplementation(() => {
       usersAre(withRow('driver@example.com', LANDED))
-      return Promise.reject(new Error('No answer from the server.'))
+      return noAnswer()
     })
     fireEvent.click(screen.getByLabelText('A2'))
     click('Save access')
@@ -535,7 +536,7 @@ describe('edit access whose save got no answer', () => {
 
   it('says so too when it lands only before the next attempt', async () => {
     await openEdit('driver@example.com')
-    api.updateUser.mockImplementation(fail('No answer from the server.'))
+    api.updateUser.mockImplementation(noAnswer)
     fireEvent.click(screen.getByLabelText('A2'))
     click('Save access')
     await waitFor(() => expect(button('Send again').disabled).toBe(false))
@@ -550,7 +551,7 @@ describe('edit access whose save got no answer', () => {
     await openEdit('driver@example.com')
     api.updateUser.mockImplementation(() => {
       usersAre(withRow('driver@example.com', { role: 'fm', units: [] }))
-      return Promise.reject(new Error('No answer from the server.'))
+      return noAnswer()
     })
     fireEvent.click(screen.getByLabelText('A2'))
     click('Save access')

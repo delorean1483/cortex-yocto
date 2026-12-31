@@ -24,6 +24,7 @@ let fleets, units   // what the API has: fleets, and unit -> fleet_id or null
 
 const setUnitFleet = async (unit, fleetId) => { units[unit] = fleetId; return { unit, fleet_id: fleetId } }
 const refuse = (message, status) => () => Promise.reject(Object.assign(new Error(message), { status }))
+const noAnswer = () => Promise.reject(Object.assign(new Error('No answer from the server.'), { unsure: true }))
 const later = () => {
   const d = {}
   d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject })
@@ -193,7 +194,7 @@ describe('changing the fleet', () => {
   it('says so when a change that got no answer was made after all', async () => {
     h.api.setUnitFleet.mockImplementationOnce(async (unit, id) => {
       units[unit] = id
-      throw new Error('No answer from the server.')
+      return noAnswer()
     })
     await ask('FLEET-002')
     await confirm()
@@ -260,7 +261,7 @@ describe('changing the fleet of a unit that leaves the list', () => {
   it('after an unassign that got no answer: it was saved', async () => {
     h.api.setUnitFleet.mockImplementationOnce(async (unit) => {
       delete units[unit]
-      throw new Error('No answer from the server.')
+      return noAnswer()
     })
     await ask('unassigned')
     await confirm()
@@ -273,7 +274,7 @@ describe('changing the fleet of a unit that leaves the list', () => {
   it('after a move that got no answer: that is not called saved', async () => {
     h.api.setUnitFleet.mockImplementationOnce(async (unit) => {
       delete units[unit]
-      throw new Error('No answer from the server.')
+      return noAnswer()
     })
     await ask('FLEET-002')
     await confirm()

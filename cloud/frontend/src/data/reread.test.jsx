@@ -8,6 +8,56 @@ vi.mock('../api/client.js', () => ({ api }))
 import { createQueryClient } from './queryClient.js'
 import * as hooks from './hooks.js'
 
+const mounted = (use) => {
+  const client = createQueryClient()
+  const wrapper = ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  return { client, ...renderHook(use, { wrapper }) }
+}
+const ACCESS = { role: 'fm', fleet_id: 'F' }
+
+// A failed location change may have been made: the map shows what is stored.
+describe('a location change that fails', () => {
+  it.each([
+    ['useSetLocation', 'setLocation', { unit: 'A', lat: 1, lon: 2 }],
+    ['useClearLocation', 'clearLocation', 'A'],
+  ])('%s: the locations are read again', async (hook, call, vars) => {
+    api[call] = vi.fn(() => Promise.reject(new Error('boom')))
+    api.getLocations = vi.fn(async () => ({ locations: [] }))
+    const { result } = mounted(() => { hooks.useLocations(); return hooks[hook]() })
+    await waitFor(() => expect(api.getLocations).toHaveBeenCalledTimes(1))
+    act(() => result.current.mutate(vars))
+    await waitFor(() => expect(api.getLocations).toHaveBeenCalledTimes(2))
+  })
+})
+
+describe('onNoAnswer', () => {
+  const failed = (more) => Object.assign(new Error('boom'), more)
+  const CASES = [
+    ['a connection that was lost', failed({ unsure: true }), 1],
+    ['a 500', failed({ status: 500, unsure: true }), 1],
+    ['being offline: nothing was sent', failed({}), 0],
+    ['a refusal', failed({ status: 409 }), 0],
+  ]
+  it.each(CASES)('useUpdateUser: %s', async (_name, error, times) => {
+    api.listUsers = vi.fn(async () => ({ users: [{ email: 'a@example.com', ...ACCESS }] }))
+    api.updateUser = vi.fn(() => Promise.reject(error))
+    const onNoAnswer = vi.fn()
+    const { result } = mounted(() => hooks.useUpdateUser())
+    act(() => result.current.mutate({ email: 'a@example.com', opened: ACCESS, access: ACCESS, onNoAnswer }))
+    await waitFor(() => expect(result.current.error).toBe(error))
+    expect(onNoAnswer).toHaveBeenCalledTimes(times)
+  })
+  it.each(CASES)('useSetUnitFleet: %s', async (_name, error, times) => {
+    api.listUnits = vi.fn(async () => ({ units: [{ unit: 'A', fleet_id: 'F' }] }))
+    api.setUnitFleet = vi.fn(() => Promise.reject(error))
+    const onNoAnswer = vi.fn()
+    const { result } = mounted(() => hooks.useSetUnitFleet())
+    act(() => result.current.mutate({ unit: 'A', fleetId: null, opened: 'F', onNoAnswer }))
+    await waitFor(() => expect(result.current.error).toBe(error))
+    expect(onNoAnswer).toHaveBeenCalledTimes(times)
+  })
+})
+
 // A change ends when its own request does; the lists it re-reads may take longer.
 describe('a change whose re-read hangs', () => {
   const done = async () => ({})
