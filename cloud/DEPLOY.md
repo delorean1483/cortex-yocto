@@ -94,6 +94,10 @@ with a Cognito user.
   OTA prompt a confirm and write the device shadow; as end-user they're
   disabled. Demo units reject writes.
 - **Reports** shows fleet totals (runtime, est. fuel saved, MTBF, faults).
+- **Keep-awake call**, a day or so after the first apply that adds it: in the
+  CloudWatch console, under **Metrics > AWS/Events**, by rule name, the rule
+  `ecofleet-prod-api-keep-awake` has `Invocations` of about one a day and no
+  `FailedInvocations` (that metric only appears after a failure).
 
 ---
 
@@ -332,14 +336,22 @@ use your `alert_domain` if you changed it:
 
 ```bash
 export AWS_PROFILE=ecofleet AWS_REGION=us-east-1
-aws sesv2 get-account --query ProductionAccessEnabled
+aws sesv2 get-account --query ProductionAccessEnabled --output json
 aws sesv2 get-email-identity --email-identity goecofleet.com \
-  --query VerifiedForSendingStatus
+  --query VerifiedForSendingStatus --output json
 ```
 
 > If the first is `false`, the account is in the SES sandbox: it only sends to
 > verified addresses, at most 200 emails a day, so people would get no reset
 > codes. Request production access and wait for it before applying.
+
+If the second is `false`, the domain isn't verified. Publish the CNAME records
+that `terraform output ses_dkim_records` lists (run it in `cloud/terraform`) in
+the domain's DNS, then check again.
+
+To carry on without waiting for either, set `alert_from` to empty, plan again and
+apply that. Account emails then come from Cognito's built-in sender. It also puts
+alerts on the SNS topic, even if they go through SES today.
 
 The plan must show the user pool as **updated in place**. The first time, Cognito
 creates a service-linked role to send with, so whoever applies needs
@@ -357,12 +369,15 @@ aws cognito-idp describe-user-pool --user-pool-id "$POOL_ID" \
 Then use **Forgot password?** on the sign-in page with your own account and check
 that the code arrives.
 
-**To go back**, clearing `alert_from` is not enough: it returns alerts to the SNS
-topic, but Terraform leaves the pool on SES and shows no change for it. After
-applying that, open the pool in the Cognito console, go to **Authentication
-methods**, edit **Email configuration** and choose **Send email with Amazon
-Cognito**. Don't use `aws cognito-idp update-user-pool` for this: it resets every
-setting you leave out.
+**To go back**, set `alert_from` to empty, then plan and apply. The plan must show
+the user pool updated in place, with `email_sending_account` going from
+`DEVELOPER` to `COGNITO_DEFAULT`. The same apply returns alerts to the SNS topic.
+Then run the `describe-user-pool` check again: it must show `COGNITO_DEFAULT`.
+
+Only if it still shows `DEVELOPER`, change it by hand: open the pool in the
+Cognito console, go to **Authentication methods**, edit **Email configuration** and
+choose **Send email with Amazon Cognito**. Don't use
+`aws cognito-idp update-user-pool` for this: it resets every setting you leave out.
 
 ---
 

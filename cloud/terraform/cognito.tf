@@ -48,8 +48,7 @@ resource "aws_cognito_user_pool" "main" {
   # With alert_from set, account emails (password reset codes) are sent through
   # the SES identity in ses.tf; otherwise Cognito's built-in sender is used.
   # Cognito sends with a service-linked role it creates, so the identity needs no
-  # policy. Clearing alert_from later does not switch the pool back: the provider
-  # ignores the removal of this block (DEPLOY.md, section 5).
+  # policy.
   dynamic "email_configuration" {
     for_each = var.alert_from == "" ? [] : [var.alert_from]
     content {
