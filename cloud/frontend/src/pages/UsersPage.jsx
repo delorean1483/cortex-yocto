@@ -9,7 +9,7 @@ import { useConfirm } from '../components/useConfirm.js'
 import {
   useUsers, useFleets, useUnits, useCreateUser, useUpdateUser, useSetUserPassword, useDeleteUser,
 } from '../data/hooks.js'
-import { accessOf, fleetLabel, sameAccess, userStatusView } from '../api/contract.js'
+import { accessOf, fleetNamer, sameAccess, userStatusView } from '../api/contract.js'
 import { passwordProblem, generatePassword, PASSWORD_HINT } from '../api/password.js'
 
 const ROLE_ORDER = ['admin', 'fm', 'maint', 'eu']
@@ -22,6 +22,9 @@ export default function UsersPage() {
   const isAdmin = myRole === 'admin'
   const list = useUsers()
   const users = list.data || []
+  // Only admins may ask for the fleets; the rows are enough to name them.
+  const fleets = useFleets(isAdmin)
+  const fleetName = fleetNamer([...(fleets.data || []), ...users])
   const [done, setDone]         = useState(null)   // { text } of the last change
   const [showForm, setShowForm] = useState(false)
   const [q, setQ]               = useState('')
@@ -102,7 +105,7 @@ export default function UsersPage() {
               {visible.map(u => {
                 const st = userStatusView(u.status)
                 const isMe = u.email === me?.email
-                const fleet = fleetLabel(u)
+                const fleet = fleetName(u)
                 return (
                   <tr key={u.email}>
                     <td className="strong">

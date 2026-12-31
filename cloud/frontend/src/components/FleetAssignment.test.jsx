@@ -321,6 +321,68 @@ describe('two fleets with the same name', () => {
   })
 })
 
+describe('a fleet whose name another fleet has', () => {
+  const TWIN = { fleet_id: 'FLEET-003', name: 'North' }
+  const message = () => section().getByRole('status').textContent
+  beforeEach(() => { fleets = [NORTH, SOUTH, TWIN] })
+
+  it('has its ID in the heading, and as the one a unit leaves', async () => {
+    await ask('FLEET-002')
+    expect(section().getByText('North (FLEET-001)', { selector: 'div' })).toBeTruthy()
+    expect(dialog().getByText('Move TRUCK-1 to South?')).toBeTruthy()
+    expect(dialog().getByText(/^No one in North \(FLEET-001\) will see .* maintenance in South will see it/)).toBeTruthy()
+  })
+
+  it('has its ID when a unit is unassigned from it', async () => {
+    await ask('unassigned')
+    expect(dialog().getByText(/^No one in North \(FLEET-001\) will see TRUCK-1/)).toBeTruthy()
+  })
+
+  it('has its ID when an unassigned unit moves to it', async () => {
+    h.selected = 'TRUCK-2'
+    await ask('FLEET-003')
+    expect(dialog().getByText('Move TRUCK-2 to North (FLEET-003)?')).toBeTruthy()
+    expect(dialog().getByText(/^Fleet managers and maintenance in North \(FLEET-003\) will see it/)).toBeTruthy()
+    await confirm()
+    expect(message()).toBe('TRUCK-2 is now in North (FLEET-003).')
+    expect(section().getByText('North (FLEET-003)', { selector: 'div' })).toBeTruthy()
+  })
+
+  it('has its ID once a unit was added to it, and in the note that a unit is listed', async () => {
+    await open()
+    await press('Add unit')
+    type('Unit name', 'TRUCK-1')
+    expect(section().getByText(/already in the list, in North \(FLEET-001\)\./)).toBeTruthy()
+    type('Unit name', 'TRUCK-9')
+    type('Fleet', 'FLEET-003')
+    await press('Add')
+    expect(message()).toBe('TRUCK-9 added to North (FLEET-003).')
+  })
+
+  it('has its ID once it was created', async () => {
+    fleets = [NORTH, SOUTH]
+    await open()
+    expect(section().getByText('North')).toBeTruthy()
+    await press('Create fleet')
+    type('Fleet ID', 'FLEET-003')
+    type('Fleet name', 'North')
+    await press('Create')
+    expect(message()).toBe('Fleet North (FLEET-003) created. You can pick it now; no unit was moved.')
+    expect(section().getByText('North (FLEET-001)', { selector: 'div' })).toBeTruthy()
+  })
+
+  it('an open dialog keeps its text when such a fleet turns up; the message then has the ID', async () => {
+    fleets = [NORTH, SOUTH]
+    await ask('FLEET-002')
+    fleets = [NORTH, SOUTH, { fleet_id: 'FLEET-004', name: 'South' }]
+    h.api.setUnitFleet.mockImplementationOnce(refuse('boom', 400))   // reads the fleets again
+    await confirm()
+    expect(dialog().getByText('Move TRUCK-1 to South?')).toBeTruthy()
+    await confirm()
+    expect(message()).toBe('TRUCK-1 is now in South (FLEET-002).')
+  })
+})
+
 describe('focus when a form closes', () => {
   const focused = () => document.activeElement
 

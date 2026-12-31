@@ -71,7 +71,7 @@ const dialog = () => within(screen.getByRole('dialog'))
 async function openNew() {
   await open()
   click('Add user')
-  await screen.findByRole('option', { name: 'North' })
+  await screen.findByRole('option', { name: 'North (FLEET-001)' })
 }
 async function openEdit(email) {
   await open()
@@ -94,6 +94,33 @@ describe('table', () => {
     expect(row('mgr@example.com').getByText('North')).toBeTruthy()
     expect(row('new@example.com').getByText('No fleet').className).toContain('t-warn')
     expect(row('lost@example.com').getByText('FLEET-009')).toBeTruthy()
+  })
+
+  describe('fleets with the same name', () => {
+    const TWIN = { fleet_id: 'FLEET-003', name: 'North' }
+
+    it('have their ID in the Fleet column, also when only one has people', async () => {
+      api.listFleets.mockResolvedValue({ fleets: [...FLEETS, TWIN] })
+      usersAre([...PEOPLE, person('south@example.com', 'fm', 'FLEET-002')])
+      await open()
+      expect(await screen.findAllByText('North (FLEET-001)')).toHaveLength(3)
+      expect(row('south@example.com').getByText('South')).toBeTruthy()
+    })
+
+    it('are told apart by the rows alone while there is no list of fleets', async () => {
+      api.listFleets.mockImplementation(fail('boom', 500))
+      usersAre([...PEOPLE, person('twin@example.com', 'fm', 'FLEET-003', [], { fleet_name: 'North' })])
+      await open()
+      expect(row('twin@example.com').getByText('North (FLEET-003)')).toBeTruthy()
+      expect(row('mgr@example.com').getByText('North (FLEET-001)')).toBeTruthy()
+    })
+
+    it('have their ID in the picker', async () => {
+      api.listFleets.mockResolvedValue({ fleets: [...FLEETS, TWIN] })
+      await openEdit('mgr@example.com')
+      const options = within(field('Fleet')).getAllByRole('option').map((o) => o.textContent)
+      expect(options.slice(1)).toEqual(['North (FLEET-001)', 'South (FLEET-002)', 'North (FLEET-003)'])
+    })
   })
 
   it("the signed-in person's row has no actions and shows (you)", async () => {
@@ -258,7 +285,7 @@ describe('new user', () => {
     pick('Role', 'fm')
     api.listFleets.mockResolvedValue({ fleets: FLEETS })
     click('Try again')
-    expect(await screen.findByRole('option', { name: 'North' })).toBeTruthy()
+    expect(await screen.findByRole('option', { name: 'North (FLEET-001)' })).toBeTruthy()
   })
 })
 
@@ -297,9 +324,9 @@ describe('edit access', () => {
   })
 
   it('what is still to load or to choose is not shown as an error', async () => {
-    await open()
     const fleets = later()
     api.listFleets.mockReturnValueOnce(fleets.promise)
+    await open()
     click('Edit access for new@example.com')
     expect((await screen.findByText('Loading the fleets…')).className).not.toContain('msg-err')
     await act(async () => fleets.resolve({ fleets: FLEETS }))
@@ -404,7 +431,7 @@ describe('edit access that changed meanwhile', () => {
     await open()
     usersAre(withRow('mgr@example.com', DEMOTED))
     click('Edit access for mgr@example.com')
-    await screen.findByRole('option', { name: 'South' })
+    await screen.findByRole('option', { name: 'South (FLEET-002)' })
     pick('Fleet', 'FLEET-002')
     expect(await screen.findByText(CHANGED)).toBeTruthy()
     expect([field('Role').value, field('Fleet').value]).toEqual(['fm', 'FLEET-002'])
@@ -425,7 +452,7 @@ describe('edit access that changed meanwhile', () => {
     api.listUsers.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
     click('Refresh')
     click('Edit access for mgr@example.com')
-    await screen.findByRole('option', { name: /^North/ })
+    await screen.findByRole('option', { name: 'North (FLEET-001)' })
     expect(api.listUsers).toHaveBeenCalledTimes(3)
     await act(async () => old.resolve({ users: PEOPLE }))
     expect(screen.getByText('Checking their current access…')).toBeTruthy()
@@ -446,7 +473,7 @@ describe('edit access that changed meanwhile', () => {
     const read = later()
     api.listUsers.mockReturnValueOnce(read.promise)
     click('Edit access for mgr@example.com')
-    await screen.findByRole('option', { name: 'North' })
+    await screen.findByRole('option', { name: 'North (FLEET-001)' })
     expect(screen.getByText('Checking their current access…').className).not.toContain('msg-err')
     saveBlocked()
     expect(api.updateUser).not.toHaveBeenCalled()

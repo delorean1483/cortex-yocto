@@ -468,6 +468,27 @@ export function fleetLabel(u) {
   return u?.fleet_name || u?.fleet_id || null
 }
 
+// Two fleets can have the same name. Below, a fleet is a row of the fleet list
+// or a unit's or person's row, which has its fleet's name as fleet_name.
+const nameOf = (fleet) => fleet.name || fleet.fleet_name
+
+// A fleet as a choice: "Name (ID)", or its ID without a name.
+export function fleetFullName(fleet) {
+  const name = nameOf(fleet)
+  return name ? `${name} (${fleet.fleet_id})` : fleet.fleet_id
+}
+
+// Returns a function that gives a fleet's name, with the ID if a different one
+// among the `known` fleets has it too; null for a unit or person without one.
+export function fleetNamer(known) {
+  return (fleet) => {
+    if (!fleet?.fleet_id) return null
+    const name = nameOf(fleet)
+    const shared = !!name && known.some((k) => k.fleet_id && k.fleet_id !== fleet.fleet_id && nameOf(k) === name)
+    return shared ? fleetFullName(fleet) : name || fleet.fleet_id
+  }
+}
+
 // Demo units can't be configured or put in a fleet; their names are reserved.
 export const isDemoUnit = (unit) => unit.startsWith('APU-DEMO-')
 

@@ -4,7 +4,7 @@ import { ReadFailed } from './AccessFields.jsx'
 import ConfirmDialog from './ConfirmDialog.jsx'
 import { useConfirm } from './useConfirm.js'
 import { useCreateFleet, useFleets, useSetUnitFleet } from '../data/hooks.js'
-import { fleetLabel, isDemoUnit } from '../api/contract.js'
+import { fleetFullName, fleetNamer, isDemoUnit } from '../api/contract.js'
 
 // The API's rules (cloud/CONTRACT.md section 5).
 const UNIT_NAME = /^[A-Z][A-Z0-9-]{0,23}$/
@@ -14,19 +14,16 @@ const FLEET_NAME_MAX = 60
 // The option for a unit in no fleet; no fleet ID is in small letters.
 const UNASSIGNED = 'unassigned'
 
-const nameOf = (fleet) => fleet.name || fleet.fleet_id
-// Two fleets can have the same name, so a choice shows the ID too.
-const fullName = (fleet) => (fleet.name ? `${fleet.name} (${fleet.fleet_id})` : fleet.fleet_id)
-
 // Which fleet a unit is in, and so who can see and control it. For admins only.
 // `unit` is null while `units` is empty: fleets and units can still be added.
 // onUnitAdded(name) selects a unit that was just added, or was listed already.
 export default function FleetAssignment({ unit, units, onUnitAdded }) {
   const fleets = useFleets(true)
   const [form, setForm] = useState(null)   // 'fleet' | 'unit'
-  // What the last change did, until the next action. It names its unit: once
-  // unassigned, that can leave the list, and the page moves to another unit.
-  const [done, setDone] = useState('')
+  // What the last change did, until the next action: { fleet, say }, where say
+  // gets the fleet's name. It names its unit: once unassigned, that can leave the
+  // list, and the page moves to another unit.
+  const [done, setDone] = useState(null)
   // Kept here, not with the unit, so the dialog outlives a unit that leaves the
   // list. Picking another unit still ends it: that restarts this component.
   const move = useSetUnitFleet()
@@ -35,6 +32,7 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
   const openers = useRef({})
   const row = units.find((u) => u.unit === unit)
   const noFleets = fleets.data?.length === 0
+  const nameOf = fleetNamer([...(fleets.data || []), ...units])
 
   // Closing a form drops the focus that was in it: back to the button that opened
   // it, or to the heading if that can't be used.
@@ -49,10 +47,10 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
   }, [form])
 
   const askMove = (what) => {
-    setDone('')
+    setDone(null)
     confirm.ask(what)
   }
-  const openForm = (which) => { setDone(''); setForm(which) }
+  const openForm = (which) => { setDone(null); setForm(which) }
   const select = (name) => { setForm(null); onUnitAdded(name) }
 
   return (
@@ -63,7 +61,7 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
 
       {row && (isDemoUnit(unit)
         ? <div className="stat-cap">Demo units can't be in a fleet.</div>
-        : <UnitFleet key={`${unit} ${row.fleet_id}`} row={row} fleets={fleets.data} onAsk={askMove} />)}
+        : <UnitFleet key={`${unit} ${row.fleet_id}`} row={row} fleets={fleets.data} nameOf={nameOf} onAsk={askMove} />)}
       {confirm.asked && (
         <MoveDialog confirm={confirm} lastError={move.error} row={units.find((u) => u.unit === confirm.asked.unit)}
           onMoved={setDone} />
@@ -74,7 +72,7 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
         : <div className="stat-cap">Loading the fleets…</div>)}
       {noFleets && <div className="stat-cap">There are no fleets yet. Create one to put units in it.</div>}
 
-      {done && <div role="status" className="msg-ok">{done}</div>}
+      {done && <div role="status" className="msg-ok">{done.say(nameOf(done.fleet))}</div>}
 
       {!form && fleets.data && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -89,14 +87,14 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
       {form === 'fleet' && (
         <CreateFleetForm onCancel={() => setForm(null)} onCreated={(fleet) => {
           setForm(null)
-          setDone(`Fleet ${nameOf(fleet)} created. You can pick it now; no unit was moved.`)
+          setDone({ fleet, say: (name) => `Fleet ${name} created. You can pick it now; no unit was moved.` })
         }} />
       )}
       {form === 'unit' && fleets.data && (
-        <AddUnitForm units={units} fleets={fleets.data} onCancel={() => setForm(null)} onSelect={select}
-          onAdded={(name, fleet) => {
-            setDone(`${name} added to ${nameOf(fleet)}.`)
-            select(name)
+        <AddUnitForm units={units} fleets={fleets.data} nameOf={nameOf} onCancel={() => setForm(null)} onSelect={select}
+          onAdded={(added, fleet) => {
+            setDone({ fleet, say: (name) => `${added} added to ${name}.` })
+            select(added)
           }} />
       )}
     </section>
@@ -105,28 +103,26 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
 
 // The unit's fleet and the way to change it. One instance per unit and fleet, so
 // a choice ends with the fleet it was made in. onAsk takes { unit, from, to } for
-// MoveDialog.
-function UnitFleet({ row, fleets, onAsk }) {
+// MoveDialog. `nameOf` is a fleetNamer, here and below.
+function UnitFleet({ row, fleets, nameOf, onAsk }) {
   const { unit, fleet_id: fleetId } = row
   const [choice, setChoice] = useState('')
 
   const options = !fleets ? [] : [
-    ...fleets.filter((f) => f.fleet_id !== fleetId).map((f) => ({ value: f.fleet_id, text: fullName(f), fleet: f })),
+    ...fleets.filter((f) => f.fleet_id !== fleetId).map((f) => ({ value: f.fleet_id, text: fleetFullName(f), fleet: f })),
     ...(fleetId ? [{ value: UNASSIGNED, text: 'Unassigned', fleet: null }] : []),
   ]
   const to = options.find((o) => o.value === choice)
 
   const ask = () => {
-    const from = fleetId ? { fleet_id: fleetId, name: row.fleet_name } : null
-    const name = from && to.fleet && nameOf(from) === nameOf(to.fleet) ? fullName : nameOf
-    const side = (fleet) => (fleet ? { id: fleet.fleet_id, label: name(fleet) } : { id: null, label: null })
-    onAsk({ unit, from: side(from), to: side(to.fleet) })
+    const side = (fleet) => ({ fleet, id: fleet?.fleet_id ?? null, label: nameOf(fleet) })
+    onAsk({ unit, from: side(row), to: side(to.fleet) })
   }
 
   return (
     <>
       <div>
-        <div style={{ fontSize: 22, fontWeight: 500, overflowWrap: 'anywhere' }}>{fleetLabel(row) || 'Unassigned'}</div>
+        <div style={{ fontSize: 22, fontWeight: 500, overflowWrap: 'anywhere' }}>{nameOf(row) || 'Unassigned'}</div>
         {!fleetId && <div className="stat-cap">Only admins can see this unit.</div>}
       </div>
       {options.length > 0 && (
@@ -146,9 +142,10 @@ function UnitFleet({ row, fleets, onAsk }) {
 }
 
 // Open while mounted. `confirm` was asked with { unit, from, to }, both fleets as
-// { id, label } and null in them for Unassigned. `row` is the unit in the list as
-// last read, undefined once it isn't there: the change may be sent only while the
-// row's fleet is still `from`. `lastError` is the error of the last attempt.
+// { fleet, id, label }, with a null id and label for Unassigned. `row` is the unit
+// in the list as last read, undefined once it isn't there: the change may be sent
+// only while the row's fleet is still `from`. `lastError` is the error of the last
+// attempt.
 function MoveDialog({ confirm, lastError, row, onMoved }) {
   const { unit, from, to } = confirm.asked
   const [unanswered, setUnanswered] = useState(false)   // sent, but no answer came
@@ -177,7 +174,7 @@ function MoveDialog({ confirm, lastError, row, onMoved }) {
       note={saved ? 'The change you sent was saved. Cancel closes this.' : null}
       onConfirm={() => confirm.send(
         { unit, fleetId: to.id, opened: from.id, onNoAnswer: () => setUnanswered(true) },
-        () => onMoved(to.id ? `${unit} is now in ${to.label}.` : `${unit} is now unassigned.`),
+        () => onMoved({ fleet: to.fleet, say: (name) => (name ? `${unit} is now in ${name}.` : `${unit} is now unassigned.`) }),
       )}
     />
   )
@@ -203,7 +200,7 @@ function CreateFleetForm({ onCreated, onCancel }) {
   )
 }
 
-function AddUnitForm({ units, fleets, onAdded, onSelect, onCancel }) {
+function AddUnitForm({ units, fleets, nameOf, onAdded, onSelect, onCancel }) {
   const [typed, setTyped] = useState('')
   const [fleetId, setFleetId] = useState('')
   const add = useSetUnitFleet()
@@ -227,7 +224,7 @@ function AddUnitForm({ units, fleets, onAdded, onSelect, onCancel }) {
             : 'Has to be exactly the name the unit reports under. A unit also appears by itself once it reports.'} />
       {listed && (
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 14, color: 'var(--warn)' }}>
-          {name} is already in the list, {fleetLabel(listed) ? `in ${fleetLabel(listed)}` : 'in no fleet'}.
+          {name} is already in the list, {nameOf(listed) ? `in ${nameOf(listed)}` : 'in no fleet'}.
           <button type="button" className="btn btn-sm" onClick={() => onSelect(name)}>Select {name}</button>
         </div>
       )}
@@ -235,7 +232,7 @@ function AddUnitForm({ units, fleets, onAdded, onSelect, onCancel }) {
         <label htmlFor="nu-fleet">Fleet</label>
         <select id="nu-fleet" className="control" required value={fleetId} onChange={(e) => setFleetId(e.target.value)}>
           <option value="" disabled>Choose a fleet</option>
-          {fleets.map((f) => <option key={f.fleet_id} value={f.fleet_id}>{fullName(f)}</option>)}
+          {fleets.map((f) => <option key={f.fleet_id} value={f.fleet_id}>{fleetFullName(f)}</option>)}
         </select>
       </div>
     </Form>

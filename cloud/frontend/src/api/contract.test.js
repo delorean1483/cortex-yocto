@@ -4,7 +4,7 @@ import { unitStatus, statusDotClass, isStale, heaterStateLabel, fmt,
          heaterFlags, diagOutputs, connLabel, otaStatusView,
          chronological, ageText, modeLabel, unitView, byAttention, apuSilent, latestWithLink,
          activeFaults, faultInfo, reportView, userStatusView, assignableRoles, rangeLabel, shortWhen, faultStateView, toneCounts, filterRows, fleetFaultRows, severityCounts, reportRangeText,
-         fleetLabel, noUnitsText, latestFailed, unitRowView } from './contract.js'
+         fleetLabel, fleetFullName, fleetNamer, noUnitsText, latestFailed, unitRowView } from './contract.js'
 
 describe('otaStatusView', () => {
   it('hidden when idle/empty/null', () => {
@@ -311,6 +311,30 @@ describe('latestWithLink', () => {
   })
   it('neither: null', () => {
     expect(latestWithLink({ unit: 'A', latest: null })).toBe(null)
+  })
+})
+
+describe('naming a fleet', () => {
+  const fleets = [{ fleet_id: 'F-1', name: 'North' }, { fleet_id: 'F-2', name: 'South' }, { fleet_id: 'F-3', name: 'North' }]
+  it('fleetFullName: name and ID, of a fleet or of a row in one', () => {
+    expect(fleetFullName(fleets[0])).toBe('North (F-1)')
+    expect(fleetFullName({ unit: 'A', fleet_id: 'F-1', fleet_name: 'North' })).toBe('North (F-1)')
+    expect(fleetFullName({ fleet_id: 'F-1', name: null })).toBe('F-1')
+  })
+  it('fleetNamer: the ID too only for a name that several fleets have', () => {
+    const name = fleetNamer(fleets)
+    expect(fleets.map(name)).toEqual(['North (F-1)', 'South', 'North (F-3)'])
+    expect(name({ fleet_id: 'F-9', fleet_name: null })).toBe('F-9')
+    expect(name({ fleet_id: null, fleet_name: null })).toBeNull()
+    expect(name(undefined)).toBeNull()
+  })
+  it('fleetNamer: rows alone tell too, and one fleet in many rows is one', () => {
+    const rows = [{ fleet_id: 'F-1', fleet_name: 'North' }, { fleet_id: 'F-1', fleet_name: 'North' }, { fleet_id: null, fleet_name: null }]
+    expect(fleetNamer(rows)(rows[0])).toBe('North')
+    expect(fleetNamer([...rows, { fleet_id: 'F-3', fleet_name: 'North' }])(rows[0])).toBe('North (F-1)')
+  })
+  it('fleetNamer: a fleet that is not known yet is compared as well', () => {
+    expect(fleetNamer(fleets)({ fleet_id: 'F-4', name: 'South' })).toBe('South (F-4)')
   })
 })
 

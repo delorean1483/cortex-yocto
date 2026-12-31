@@ -1,4 +1,4 @@
-import { assignableRoles } from '../api/contract.js'
+import { assignableRoles, fleetFullName } from '../api/contract.js'
 
 const ROLES = assignableRoles('admin')
 
@@ -62,7 +62,7 @@ export default function AccessFields({ value, onChange, fleets, units, idPrefix,
             value={fleetKnown ? fleetId : ''}
             onChange={(e) => onChange({ ...value, fleet_id: e.target.value, units: [] })}>
             <option value="" disabled>Choose a fleet</option>
-            {(fleets.data || []).map((f) => <option key={f.fleet_id} value={f.fleet_id}>{f.name || f.fleet_id}</option>)}
+            {(fleets.data || []).map((f) => <option key={f.fleet_id} value={f.fleet_id}>{fleetFullName(f)}</option>)}
           </select>
           {fleets.data && fleetId && !fleetKnown && (
             <div style={{ fontSize: 14, color: 'var(--warn)' }}>
