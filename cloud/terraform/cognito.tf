@@ -6,6 +6,13 @@ resource "aws_cognito_user_pool" "main" {
   username_attributes      = ["email"]
   auto_verified_attributes = ["email"]
 
+  deletion_protection = "ACTIVE"
+
+  # Only admins create accounts (the dashboard's Users page); no public sign-up
+  admin_create_user_config {
+    allow_admin_create_user_only = true
+  }
+
   # Password policy
   password_policy {
     minimum_length                   = 12
@@ -16,7 +23,8 @@ resource "aws_cognito_user_pool" "main" {
     temporary_password_validity_days = 7
   }
 
-  # Custom attribute for fleet scoping
+  # Not used: a person's fleet is stored in the users table (dynamodb.tf), which
+  # the API reads. Kept because a pool's schema can't be edited in place.
   schema {
     name                     = "fleet_id"
     attribute_data_type      = "String"
@@ -67,4 +75,8 @@ resource "aws_cognito_user_pool_client" "dashboard" {
   }
 
   prevent_user_existence_errors = "ENABLED"
+
+  # The only attribute a signed-in person can change through this client. Email
+  # is the key to their users-table record, so it is left to admins.
+  write_attributes = ["name"]
 }
