@@ -169,3 +169,96 @@ Setting shadow `desired.firmware_target = "<version>"` makes the agent download
 `https://ecofleet-ota.s3.amazonaws.com/releases/<version>/ecofleet-<version>.swu`,
 run `swupdate`, and reboot on success. The dashboard triggers by setting
 `firmware_target`; progress is inferred from `reported` fw version + connection.
+
+---
+
+## 5. Fleet access — who sees what
+
+Each person has a role and, unless they are an `admin`, one fleet. Each unit is
+in one fleet or unassigned. DynamoDB is the single source
+(`ecofleet-prod-users`, `-units`, `-fleets`); the Cognito `custom:fleet_id`
+attribute and the IoT thing attribute `fleet_id` are not used. The rule is
+`cloud/lambda/shared/unit-access.js`, used by the API and both alert Lambdas.
+
+| Role | Units they can see | What they can change on those units |
+|---|---|---|
+| `admin` | All, including unassigned and demo | Everything; also users, fleets and assignments |
+| `fm` | Every unit in their fleet | Command, config, location, maintenance records |
+| `maint` | Every unit in their fleet | Heater, setpoints, `poll_interval_s`, `report_mode`, maintenance records |
+| `eu` | The units assigned to them that are still in their fleet | Nothing |
+
+- The API reads the person's record on **every request** and uses its role, not
+  the role in the token, so a change applies to the next request.
+- No record, an unknown role or no fleet means no units. An unassigned unit is
+  visible to admins only.
+- Moving a unit to another fleet removes it from the old fleet's end users at
+  once. Its history follows the unit, so the new fleet sees it.
+- A failed DynamoDB read is an error (500), never wider access.
+- The record's key is the email exactly as Cognito returns it. Typed email
+  addresses (login, forgot and reset password, new user) are lowercased.
+  Login and refresh answer 403 `Email not verified` without a verified email.
+- Each route's rule is in `cloud/lambda/api/route-rules.js`. A route with no
+  rule is refused (403), and a test compares the table with `terraform/api.tf`.
+
+### A unit the caller can't see
+
+Every route that names a unit (in the path, in `?unit=` for
+`GET /fleet/shadow`, or in the body for `POST /fleet/config` and
+`POST /fleet/maintenance`) answers:
+
+```json
+404 { "error": "Unit not found" }
+```
+
+The reply is **identical** for a real unit and a made-up name. It comes before
+the role check, body validation and any InfluxDB or IoT call; only a missing
+token (401), malformed JSON or a missing unit (400) is reported first.
+
+### Fields on lists and totals
+
+| Route | Reply |
+|---|---|
+| `GET /fleet/units` | `{units: [{unit, demo, fleet_id, fleet_name}]}`: the visible units in the units table, plus, for admins, any unit that reported recently and the demo units. `fleet_id` and `fleet_name` are `null` for an unassigned or demo unit. A listed unit may have no telemetry (`latest: null`). |
+| `GET /fleet/reports` | Totals cover only the visible units. |
+| `GET /fleet/locations` | Visible units only. Demo spots and `updated_by` are sent to admins only. |
+| `GET /fleet/users` | `admin` and `fm`: `{count, users: [{email, status, created, role, fleet_id, fleet_name, units}]}`. An `fm` gets their own fleet's people, without admins, and only the `units` still in that fleet. Other roles: 403. |
+
+`GET /fleet/releases` and `GET /fleet/me/alerts` are open to any signed-in
+person. `PUT /fleet/me/alerts` answers 403 `Your account has no access yet`
+for a login with no user record.
+
+### Fleets, unit assignment and users — admin only
+
+| Endpoint | Body → reply |
+|---|---|
+| `GET /fleet/fleets` | → `{fleets: [{fleet_id, name, created_at}]}` |
+| `POST /fleet/fleets` | `{fleet_id, name}` → 201 `{fleet}`; 409 if it exists. `fleet_id` matches `^[A-Z0-9][A-Z0-9-]{1,63}$`; `name` is 1–60 characters. |
+| `PUT /fleet/units/{unit}/fleet` | `{fleet_id}`, or `{fleet_id: null}` to unassign → `{unit, fleet_id}`. The fleet must exist; demo units are refused. The unit name matches `^[A-Z][A-Z0-9-]{0,23}$` and need not have reported yet. |
+| `POST /fleet/users` | `{email, password, role, fleet_id, units}` → 201 `{email, role, fleet_id, units, message}`; 409 `User already exists`. |
+| `PATCH /fleet/users/{email}` | any of `{role, fleet_id, units}` → `{email, role, fleet_id, units, message}`; 404 `User not found`. |
+| `DELETE /fleet/users/{email}` | Removes the record, then the Cognito account. 404 `User not found`. |
+| `POST /fleet/users/{email}/password` | `{password}`; 404 `User not found`. |
+
+A user is validated as they will be after the change (400 if not valid):
+
+- `fm`, `maint` and `eu` need an existing `fleet_id`.
+- `units` is accepted only for `eu`, and each must be in that fleet. An `eu`
+  with no units is valid and sees nothing.
+- On `PATCH`, a field not sent keeps its stored value. Moving an `eu` to another
+  fleet therefore needs `units` too if they have any.
+- Becoming `admin` clears `fleet_id` and `units`; becoming `fm` or `maint`
+  clears `units`.
+- An admin can't change their own role or delete their own account.
+- `PATCH` answers 409 `This user just changed. Try again.` if the record changed
+  while the request ran.
+
+Every change to a fleet, a unit's fleet or a user writes one log line
+(`audit: true`, who, action, target, old, new). Passwords are never logged.
+
+### Alert emails
+
+Fault and low-battery emails go to people who turned email alerts on **and**
+can see the unit. An unassigned unit's alerts, and alerts whose fleet lookup
+fails, go to admins only (a failed lookup is logged as `ALERT EMAIL FAILED`,
+which alarms). While `ALERT_FROM` is unset, alerts go to the internal SNS topic
+instead; don't subscribe customers to it.

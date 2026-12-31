@@ -4,7 +4,8 @@ const { SecretsManagerClient, GetSecretValueCommand }             = require('@aw
 const { CognitoIdentityProviderClient, InitiateAuthCommand,
         ForgotPasswordCommand, ConfirmForgotPasswordCommand,
         AdminCreateUserCommand, AdminDeleteUserCommand,
-        AdminSetUserPasswordCommand, ListUsersCommand }            = require('@aws-sdk/client-cognito-identity-provider');
+        AdminGetUserCommand, AdminSetUserPasswordCommand,
+        ListUsersCommand }                                         = require('@aws-sdk/client-cognito-identity-provider');
 const { IoTDataPlaneClient, GetThingShadowCommand,
         UpdateThingShadowCommand }                                  = require('@aws-sdk/client-iot-data-plane');
 const { S3Client, ListObjectsV2Command }                           = require('@aws-sdk/client-s3');
@@ -14,9 +15,14 @@ const { DynamoDBDocumentClient, PutCommand, QueryCommand,
 const { InfluxDB }                                                 = require('@influxdata/influxdb-client');
 const jwt                                                          = require('jsonwebtoken');
 const { randomUUID }                                               = require('crypto');
+const { isDeepStrictEqual }                                        = require('util');
 const { mapTelemetryRow }                                          = require('./telemetry-view');
 const { linkView }                                                 = require('./link-view');
 const { validateCommand, authorizeCommand, authorizeConfig, canWrite } = require('./permissions');
+const { ROUTE_RULES, requestedUnit }                               = require('./route-rules');
+const { resolveAccess, canSeeUnit, visibleUnits, filterUnits }     = require('./access');
+const { normalizePerson }                                          = require('./unit-access');
+const { planUserAccess, isUnitName, isFleetId }                    = require('./user-access');
 const { isDemoUnit, listDemoUnits, demoLatest, demoSeries }        = require('./demo');
 const { buildReports, faultCountFlux }                             = require('./reports-view');
 const { parseReleases, supportsRemoteReboot, REBOOT_MIN_FW }       = require('./releases-view');
@@ -28,7 +34,7 @@ const { validateLocation, mergeLocations, locationShadowDesired,
 const { parseAlertsBody }                                          = require('./me-alerts');
 const { parseForgotBody, parseResetBody, parseSetPasswordBody,
         forgotErrorReply, resetErrorReply, setPasswordErrorReply,
-        FORGOT_SENT }                                               = require('./password-reset');
+        typedEmail, FORGOT_SENT, PASSWORD_RULES }                   = require('./password-reset');
 
 // ── Environment ───────────────────────────────────────────────────────────────
 const REGION            = process.env.AWS_REGION || 'us-east-1';
@@ -38,6 +44,8 @@ const POOL_ID           = process.env.COGNITO_USER_POOL_ID;
 const CLIENT_ID         = process.env.COGNITO_CLIENT_ID;
 const MAINTENANCE_TABLE = process.env.MAINTENANCE_TABLE || 'ecofleet-prod-maintenance';
 const USERS_TABLE       = process.env.USERS_TABLE       || 'ecofleet-prod-users';
+const UNITS_TABLE       = process.env.UNITS_TABLE       || 'ecofleet-prod-units';
+const FLEETS_TABLE      = process.env.FLEETS_TABLE      || 'ecofleet-prod-fleets';
 const LOCATIONS_TABLE   = process.env.LOCATIONS_TABLE   || 'ecofleet-prod-unit-locations';
 const OTA_BUCKET        = process.env.OTA_BUCKET        || 'ecofleet-ota';
 const JWT_EXPIRY        = '1h';
@@ -84,38 +92,121 @@ const resp = (status, body) => ({
 });
 const err = (status, message) => resp(status, { error: message });
 
+// Thrown to end a request with that status and message. Any other error is a
+// 500: libraries set a status on theirs too, and it isn't the caller's.
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// The request body as an object. Anything else ends the request with a 400.
+function jsonBody(event) {
+  let body;
+  try { body = JSON.parse(event.body || '{}'); } catch { /* refused below */ }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError(400, 'Invalid JSON');
+  return body;
+}
+
+// ── Audit log ─────────────────────────────────────────────────────────────────
+// One line for each change to a fleet, a unit's fleet or a user, written once it
+// has succeeded.
+const audit = (access, action, target, before, after) => console.log(JSON.stringify({
+  audit: true, action, by: access.email, target, old: before, new: after,
+}));
+
 // ── Auth middleware ───────────────────────────────────────────────────────────
 async function authenticate(event) {
   const authHeader = (event.headers || {})['authorization'] ||
                      (event.headers || {})['Authorization'] || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) throw Object.assign(new Error('Missing Bearer token'), { statusCode: 401 });
+  if (!token) throw new ApiError(401, 'Missing Bearer token');
 
   const secret = await getJwtSecret();
   try {
     return jwt.verify(token, secret); // returns { email, role, sub, iat, exp }
   } catch (e) {
-    throw Object.assign(new Error('Invalid or expired token'), { statusCode: 401 });
+    throw new ApiError(401, 'Invalid or expired token');
   }
 }
 
-function requireRole(claims, ...allowed) {
-  if (!allowed.includes(claims.role)) {
-    throw Object.assign(
-      new Error(`Role '${claims.role}' cannot perform this action`),
-      { statusCode: 403 }
-    );
+// ── Access ────────────────────────────────────────────────────────────────────
+
+// The reads access.js decides with. The index can lag behind the table, so it
+// only builds lists.
+const accessIo = {
+  getUser: async (email) => (await ddb.send(new GetCommand({
+    TableName: USERS_TABLE, Key: { email }, ConsistentRead: true,
+  }))).Item || null,
+  getUnit: async (unit) => (await ddb.send(new GetCommand({
+    TableName: UNITS_TABLE, Key: { unit }, ConsistentRead: true,
+  }))).Item || null,
+  listFleetUnits: (fleetId) => scanAllPages((startKey) => ddb.send(new QueryCommand({
+    TableName:                 UNITS_TABLE,
+    IndexName:                 'fleet_id-index',
+    KeyConditionExpression:    'fleet_id = :fleet',
+    ExpressionAttributeValues: { ':fleet': fleetId },
+    ExclusiveStartKey:         startKey,
+  }))),
+  listAllUnits: () => scanAllPages((startKey) =>
+    ddb.send(new ScanCommand({ TableName: UNITS_TABLE, ExclusiveStartKey: startKey }))),
+};
+
+// Map of fleet_id -> name, covering every fleet a list for this caller can name:
+// all of them for an admin, otherwise the caller's own.
+async function fleetNames(access) {
+  let items = [];
+  if (access.all) {
+    items = await scanAllPages((startKey) =>
+      ddb.send(new ScanCommand({ TableName: FLEETS_TABLE, ExclusiveStartKey: startKey })));
+  } else if (access.fleetId) {
+    const res = await ddb.send(new GetCommand({ TableName: FLEETS_TABLE, Key: { fleet_id: access.fleetId } }));
+    if (res.Item) items = [res.Item];
   }
+  return new Map(items.map((f) => [f.fleet_id, f.name]));
+}
+
+// For cutting a list down with filterUnits: the units a non-admin can see. An
+// admin keeps every row, so nothing is read for one.
+const listScope = async (access) => (access.all ? null : visibleUnits(access, accessIo));
+const seesNothing = (scope) => scope?.size === 0;
+
+// ── Sign-in identity ──────────────────────────────────────────────────────────
+
+// Cognito's ID token -> whose it is. The email is kept exactly as Cognito gives
+// it: it is the users-table key. Only for a token that came straight from
+// Cognito, because the signature is not checked.
+function identityFromIdToken(idToken) {
+  let claims;
+  try { claims = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8')); }
+  catch { /* the parse error quotes the token, so it goes no further */ }
+  if (typeof claims?.email !== 'string' || !claims.email)
+    throw new Error('Cognito ID token is unreadable or has no email');
+  return { email: claims.email, verified: claims.email_verified === true };
+}
+
+// The API's own token for the person Cognito just signed in (login or refresh).
+// Its role is only for the dashboard's menus; every request looks the role up.
+async function issueToken(idToken) {
+  const { email, verified } = identityFromIdToken(idToken);
+  if (!verified) throw new ApiError(403, 'Email not verified');
+  const { role } = await resolveAccess(email, accessIo);
+  const secret = await getJwtSecret();
+  return jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
 }
 
 // ── Route handlers ────────────────────────────────────────────────────────────
+// (event, access, unit) => response, called by dispatch() below. `access` is the
+// caller, from resolveAccess, and `unit` the one the caller was cleared to see.
 
 // POST /auth/login
 async function handleLogin(event) {
   let body;
   try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
 
-  const { email, password } = body;
+  const { password } = body;
+  const email = typedEmail(body.email);
   if (!email || !password) return err(400, 'email and password required');
 
   let cognitoResult;
@@ -137,16 +228,7 @@ async function handleLogin(event) {
     throw e;
   }
 
-  // Look up role from DynamoDB (defaults to 'eu' if not found)
-  let role = 'eu';
-  try {
-    const r = await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { email } }));
-    if (r.Item?.role) role = r.Item.role;
-  } catch { /* non-fatal — default role applies */ }
-
-  const secret = await getJwtSecret();
-  const token  = jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
-
+  const token = await issueToken(cognitoResult.IdToken);
   return resp(200, {
     token,
     refresh_token: cognitoResult.RefreshToken,
@@ -176,21 +258,7 @@ async function handleRefresh(event) {
     throw e;
   }
 
-  let email = 'unknown';
-  try {
-    const idPayload = JSON.parse(Buffer.from(cognitoResult.IdToken.split('.')[1], 'base64').toString());
-    email = idPayload.email || idPayload['cognito:username'] || 'unknown';
-  } catch { /* non-fatal */ }
-
-  let role = 'eu';
-  try {
-    const r = await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { email } }));
-    if (r.Item?.role) role = r.Item.role;
-  } catch { /* non-fatal */ }
-
-  const secret = await getJwtSecret();
-  const token  = jwt.sign({ email, sub: email, role }, secret, { expiresIn: JWT_EXPIRY });
-
+  const token = await issueToken(cognitoResult.IdToken);
   return resp(200, { token, expires_in: 3600 });
 }
 
@@ -228,29 +296,38 @@ async function handleResetPassword(event) {
   return resp(200, { message: 'Password changed.' });
 }
 
-// GET /fleet/units
-async function handleListUnits() {
-  await getInfluxToken();
-  const queryApi = getInfluxClient().getQueryApi(INFLUX_ORG);
+// GET /fleet/units — units that reported recently or are in the units table
+async function handleListUnits(event, access) {
+  // Only an admin can see a unit that isn't in the table, so only an admin needs
+  // the telemetry.
+  const [reporting, visible, names] = await Promise.all([
+    access.all ? reportingUnits() : [],
+    visibleUnits(access, accessIo),
+    fleetNames(access),
+  ]);
+  const demo = listDemoUnits();
+  const real = [...new Set([...visible.keys(), ...reporting])].filter((u) => !demo.includes(u)).sort();
+  const row = (unit, isDemo, fleetId) =>
+    ({ unit, demo: isDemo, fleet_id: fleetId, fleet_name: names.get(fleetId) ?? null });
+  return resp(200, { units: [
+    ...real.map((u) => row(u, false, visible.get(u) ?? null)),
+    ...(access.all ? demo.map((u) => row(u, true, null)) : []),
+  ] });
+}
 
-  const rows  = await queryApi.collectRows(unitsFlux());
-  const units = rows.map(r => r._value).filter(Boolean).sort();
-  const all   = [
-    ...units.map(u => ({ unit: u, demo: false })),
-    ...listDemoUnits().map(u => ({ unit: u, demo: true })),
-  ];
-  return resp(200, { units: all });
+async function reportingUnits() {
+  await getInfluxToken();
+  const rows = await getInfluxClient().getQueryApi(INFLUX_ORG).collectRows(unitsFlux());
+  return rows.map((r) => r._value).filter(Boolean);
 }
 
 // GET /fleet/units/{unit}/telemetry?start=-1h&limit=200      newest raw snapshots
 // GET /fleet/units/{unit}/telemetry?start=-7d&every=1h       chart fields, one mean per bucket
-async function handleGetTelemetry(event) {
-  const unit  = (event.pathParameters || {}).unit;
+async function handleGetTelemetry(event, access, unit) {
   const qs    = event.queryStringParameters || {};
   const start = qs.start  || '-1h';
   const limit = clampLimit(qs.limit, 200, 1000);
 
-  if (!unit) return err(400, 'unit path parameter required');
   if (!RELATIVE_RANGE.test(start)) return err(400, 'start must be a relative range like -1h or -7d');
   if (qs.every !== undefined) return getTelemetrySeries(unit, start, qs.every);
   if (isDemoUnit(unit)) {
@@ -285,9 +362,7 @@ async function getTelemetrySeries(unit, start, every) {
 }
 
 // GET /fleet/units/{unit}/latest — most recent full snapshot
-async function handleGetLatest(event) {
-  const unit = (event.pathParameters || {}).unit;
-  if (!unit) return err(400, 'unit path parameter required');
+async function handleGetLatest(event, access, unit) {
   if (isDemoUnit(unit)) return resp(200, { unit, latest: demoLatest(unit), link: null });
   await getInfluxToken();
   const queryApi = getInfluxClient().getQueryApi(INFLUX_ORG);
@@ -312,13 +387,11 @@ async function readLink(unit) {
 }
 
 // GET /fleet/units/{unit}/faults?start=-7d&limit=100
-async function handleGetFaults(event) {
-  const unit  = (event.pathParameters || {}).unit;
+async function handleGetFaults(event, access, unit) {
   const qs    = event.queryStringParameters || {};
   const start = qs.start || '-7d';
   const limit = clampLimit(qs.limit, 100, 500);
 
-  if (!unit) return err(400, 'unit path parameter required');
   if (!RELATIVE_RANGE.test(start)) return err(400, 'start must be a relative range like -1h or -7d');
 
   await getInfluxToken();
@@ -336,11 +409,7 @@ async function handleGetFaults(event) {
 }
 
 // GET /fleet/shadow?unit=TRUCK-001
-async function handleGetShadow(event) {
-  const qs   = event.queryStringParameters || {};
-  const unit = qs.unit || '';
-  if (!unit) return err(400, 'unit query parameter required');
-
+async function handleGetShadow(event, access, unit) {
   const thingName = `gobi-apu-${unit}`;
 
   let shadowRaw;
@@ -384,20 +453,15 @@ async function handleGetShadow(event) {
 }
 
 // POST /fleet/config
-// apu_command is a control action, NOT config: it must go through the
-// role-authorized, demo-guarded POST /fleet/units/{unit}/command path
-// (handleCommand). /fleet/config performs no role check or demo guard, so
-// accepting apu_command here would let any authenticated user (including a
-// read-only 'eu') crank the engine — deliberately excluded.
+// apu_command is a control action, NOT config: it only goes through
+// POST /fleet/units/{unit}/command (handleCommand), which checks the role for it
+// and refuses demo units.
 const ALLOWED_CONFIG_KEYS = new Set(['poll_interval_s', 'report_mode', 'firmware_target', 'reboot', 'clmt_setpoint_f', 'batt_setpoint_v']);
 
-async function handleSetConfig(event, claims) {
-  let body;
-  try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
-
-  const { unit, config } = body;
-  if (!unit)   return err(400, 'unit required');
-  if (!config || typeof config !== 'object') return err(400, 'config object required');
+async function handleSetConfig(event, access, unit) {
+  const { config } = JSON.parse(event.body); // parsed once already, for its unit
+  if (!config || typeof config !== 'object' || Array.isArray(config) || !Object.keys(config).length)
+    return err(400, 'config object required');
 
   const badKeys = Object.keys(config).filter(k => !ALLOWED_CONFIG_KEYS.has(k));
   if (badKeys.length) return err(400, `Unknown config key(s): ${badKeys.join(', ')}`);
@@ -405,7 +469,7 @@ async function handleSetConfig(event, claims) {
   // Role-gate: /config writes the device shadow (firmware_target/reboot = OTA,
   // setpoints, cadence). Every implied action must be permitted for the role;
   // eu (read-only) is denied any config write. Mirrors handleCommand's authz.
-  const authz = authorizeConfig(claims.role || 'eu', config);
+  const authz = authorizeConfig(access.role, config);
   if (!authz.ok) return err(403, authz.error);
 
   if (config.poll_interval_s !== undefined) {
@@ -460,9 +524,7 @@ async function handleSetConfig(event, claims) {
 }
 
 // POST /fleet/units/{unit}/command — role-guarded remote control (shadow desired)
-async function handleCommand(event, claims) {
-  const unit = (event.pathParameters || {}).unit;
-  if (!unit) return err(400, 'unit path parameter required');
+async function handleCommand(event, access, unit) {
   if (isDemoUnit(unit)) return err(400, 'demo units cannot be controlled');
 
   let body;
@@ -471,7 +533,7 @@ async function handleCommand(event, claims) {
   const v = validateCommand(body);
   if (!v.ok) return err(400, v.error);
 
-  const authz = authorizeCommand(claims.role || 'eu', v.desired);
+  const authz = authorizeCommand(access.role, v.desired);
   if (!authz.ok) return err(403, authz.error);
 
   const thingName = `gobi-apu-${unit}`;
@@ -493,12 +555,9 @@ async function handleCommand(event, claims) {
 // ── Maintenance ───────────────────────────────────────────────────────────────
 
 // GET /fleet/units/{unit}/maintenance?limit=20
-async function handleGetMaintenance(event) {
-  const unit  = (event.pathParameters || {}).unit;
+async function handleGetMaintenance(event, access, unit) {
   const qs    = event.queryStringParameters || {};
   const limit = Math.min(parseInt(qs.limit || '20', 10), 100);
-
-  if (!unit) return err(400, 'unit path parameter required');
 
   const res = await ddb.send(new QueryCommand({
     TableName:              MAINTENANCE_TABLE,
@@ -515,12 +574,8 @@ async function handleGetMaintenance(event) {
 // POST /fleet/maintenance
 const MAINT_TYPES = ['oil_change', 'filter', 'inspection', 'repair', 'firmware', 'other'];
 
-async function handleAddMaintenance(event, claims) {
-  let body;
-  try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
-
-  const { unit, type, notes, technician } = body;
-  if (!unit) return err(400, 'unit required');
+async function handleAddMaintenance(event, access, unit) {
+  const { type, notes, technician } = JSON.parse(event.body); // parsed once already, for its unit
   if (!type) return err(400, 'type required');
   if (!MAINT_TYPES.includes(type))
     return err(400, `type must be one of: ${MAINT_TYPES.join(', ')}`);
@@ -532,8 +587,8 @@ async function handleAddMaintenance(event, claims) {
     id:         randomUUID(),
     type,
     notes:      notes       || '',
-    technician: technician  || claims.email,
-    created_by: claims.email,
+    technician: technician  || access.email,
+    created_by: access.email,
   };
 
   await ddb.send(new PutCommand({ TableName: MAINTENANCE_TABLE, Item: record }));
@@ -542,43 +597,100 @@ async function handleAddMaintenance(event, claims) {
 
 // ── User management ───────────────────────────────────────────────────────────
 
-// GET /fleet/users  (admin, fm)
-async function handleListUsers(claims) {
-  requireRole(claims, 'admin', 'fm');
+// GET /fleet/users  (admin, fm) — an fm gets the people in their own fleet,
+// without admins, and of their assigned units only those the fm can see
+async function handleListUsers(event, access) {
+  const [signIns, records, names, scope] = await Promise.all([
+    listSignIns(),
+    // Consistent, because a person's fleet decides which fm sees them.
+    scanAllPages((startKey) => ddb.send(new ScanCommand({
+      TableName: USERS_TABLE, ConsistentRead: true, ExclusiveStartKey: startKey,
+    }))),
+    fleetNames(access),
+    listScope(access),
+  ]);
+  const recordOf = new Map(records.map((r) => [r.email, r]));
 
-  const cognitoRes = await cognito.send(new ListUsersCommand({
-    UserPoolId:      POOL_ID,
-    Limit:           60,
-    AttributesToGet: ['email'],
-  }));
-
-  const cognitoEmails = (cognitoRes.Users || []).map(u => {
-    const emailAttr = (u.Attributes || []).find(a => a.Name === 'email');
-    return { email: emailAttr?.Value || '', status: u.UserStatus, created: u.UserCreateDate };
-  }).filter(u => u.email);
-
-  const roleMap = {};
-  try {
-    const scanRes = await ddb.send(new ScanCommand({ TableName: USERS_TABLE }));
-    (scanRes.Items || []).forEach(item => { roleMap[item.email] = item.role; });
-  } catch { /* non-fatal */ }
-
-  const users = cognitoEmails.map(u => ({ ...u, role: roleMap[u.email] || 'eu' }));
+  let users = signIns.map((u) => {
+    const { role, fleetId, assigned } = normalizePerson(recordOf.get(u.email));
+    const units = filterUnits(access, scope, [...assigned], (unit) => unit);
+    return { ...u, role, fleet_id: fleetId, fleet_name: names.get(fleetId) ?? null, units };
+  });
+  if (!access.all) {
+    users = users.filter((u) => access.fleetId && u.fleet_id === access.fleetId && u.role !== 'admin');
+  }
   return resp(200, { count: users.length, users });
 }
 
-// POST /fleet/users  (admin only)
-async function handleCreateUser(event, claims) {
-  requireRole(claims, 'admin');
+// Every Cognito sign-in that has an email, as { email, status, created }.
+async function listSignIns() {
+  const signIns = [];
+  let token;
+  do {
+    const res = await cognito.send(new ListUsersCommand({
+      UserPoolId:      POOL_ID,
+      Limit:           60,
+      AttributesToGet: ['email'],
+      PaginationToken: token,
+    }));
+    for (const u of res.Users || []) {
+      const email = (u.Attributes || []).find((a) => a.Name === 'email')?.Value;
+      if (email) signIns.push({ email, status: u.UserStatus, created: u.UserCreateDate });
+    }
+    token = res.PaginationToken;
+  } while (token);
+  return signIns;
+}
 
-  let body;
-  try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
+// The {email} in the path, as sent. Cognito also takes an account's id as its
+// username, which would get past the checks on the email, so only an email will do.
+function pathEmail(event) {
+  let email;
+  try { email = decodeURIComponent((event.pathParameters || {}).email || ''); }
+  catch { throw new ApiError(400, 'email is not valid'); }
+  if (!email.includes('@')) throw new ApiError(400, 'email path parameter required');
+  return email;
+}
 
-  const { email, role, password } = body;
-  if (!email)    return err(400, 'email required');
-  if (!password) return err(400, 'password required');
-  if (!['admin', 'fm', 'maint', 'eu'].includes(role || ''))
-    return err(400, 'role must be one of: admin, fm, maint, eu');
+const isOwnEmail = (access, email) => email.toLowerCase() === access.email.toLowerCase();
+
+const getFleet = async (fleetId) => (await ddb.send(new GetCommand({
+  TableName: FLEETS_TABLE, Key: { fleet_id: fleetId }, ConsistentRead: true,
+}))).Item || null;
+
+// The access someone will have after a change. Refused with a 400 if it isn't valid.
+async function plannedAccess(current, patch) {
+  const plan = await planUserAccess(current, patch, {
+    fleetExists: async (fleetId) => !!await getFleet(fleetId),
+    unitFleet:   async (unit) => (await accessIo.getUnit(unit))?.fleet_id ?? null,
+  });
+  if (!plan.ok) throw new ApiError(400, plan.error);
+  return plan.next;
+}
+
+// The attributes that hold { role, fleet_id, units } in the users table: no
+// fleet_id without a fleet, and units only for an eu, as a list.
+const accessAttributes = ({ role, fleet_id, units }) => ({
+  role,
+  ...(fleet_id ? { fleet_id } : {}),
+  ...(role === 'eu' ? { units } : {}),
+});
+
+// The access in a users-table item, in the same form as a plan; null without one.
+const storedAccess = (item) => (item
+  ? { role: item.role ?? null, fleet_id: item.fleet_id ?? null, units: item.units ?? [] }
+  : null);
+
+// POST /fleet/users  { email, password, role, fleet_id, units }  (admin only)
+async function handleCreateUser(event, access) {
+  const body = jsonBody(event);
+  const { password } = body;
+  const email = typedEmail(body.email);
+  if (!email) return err(400, 'email required');
+  // No %, because the {email} in a path is decoded and could then name someone else.
+  if (!/^[^\s@%]+@[^\s@%]+$/.test(email)) return err(400, 'email is not valid');
+  if (typeof password !== 'string' || !password) return err(400, 'password required');
+  const next = await plannedAccess(null, body);
 
   try {
     await cognito.send(new AdminCreateUserCommand({
@@ -593,31 +705,83 @@ async function handleCreateUser(event, claims) {
     }));
   } catch (e) {
     if (e.name === 'UsernameExistsException') return err(409, 'User already exists');
-    throw e;
+    return refusedSignIn(e);
   }
 
-  // Make permanent so no FORCE_CHANGE_PASSWORD challenge on first login
-  await cognito.send(new AdminSetUserPasswordCommand({
-    UserPoolId: POOL_ID,
-    Username:   email,
-    Password:   password,
-    Permanent:  true,
-  }));
+  // The account is this request's own from here on, so a failure removes it.
+  let replaced; // a record left behind without an account
+  try {
+    // Make permanent so no FORCE_CHANGE_PASSWORD challenge on first login
+    await cognito.send(new AdminSetUserPasswordCommand({
+      UserPoolId: POOL_ID,
+      Username:   email,
+      Password:   password,
+      Permanent:  true,
+    }));
+    ({ Attributes: replaced } = await ddb.send(new PutCommand({
+      TableName: USERS_TABLE,
+      Item: { email, ...accessAttributes(next), created_by: access.email, created_at: Date.now() },
+      ReturnValues: 'ALL_OLD',
+    })));
+  } catch (e) {
+    await undoCreateUser(email);
+    return refusedSignIn(e);
+  }
 
-  await ddb.send(new PutCommand({
-    TableName: USERS_TABLE,
-    Item: { email, role, created_by: claims.email, created_at: Date.now() },
-  }));
+  audit(access, 'create_user', email, storedAccess(replaced), next);
+  return resp(201, { email, ...next, message: 'User created.' });
+}
 
-  return resp(201, { email, role, message: 'User created.' });
+// The reply when Cognito doesn't take a new account's email or password. Any
+// other error is thrown again.
+function refusedSignIn(e) {
+  if (e.name === 'InvalidPasswordException') return err(400, PASSWORD_RULES);
+  // Cognito's pattern check, such as a space in the password
+  if (e.name === 'InvalidParameterException')
+    return err(400, `Check the email and the password. ${PASSWORD_RULES}`);
+  throw e;
+}
+
+// Record first, then the account, as in a delete. Both are always tried, and a
+// failure is only logged, so the caller still gets the error that led here.
+async function undoCreateUser(email) {
+  const attempt = async (what, remove) => {
+    try { await remove(); }
+    catch (e) { console.error(`create user: clean-up failed, ${what} of ${email} may remain: ${e.name}`); }
+  };
+  await attempt('the record', () => deleteUserRecord(email));
+  await attempt('the account', () => deleteSignIn(email));
+}
+
+// Deletes the users-table item -> the item, or null if there was none.
+const deleteUserRecord = async (email) => (await ddb.send(new DeleteCommand({
+  TableName: USERS_TABLE, Key: { email }, ReturnValues: 'ALL_OLD',
+}))).Attributes || null;
+
+// Deletes the Cognito account -> whether there was one.
+async function deleteSignIn(email) {
+  try {
+    await cognito.send(new AdminDeleteUserCommand({ UserPoolId: POOL_ID, Username: email }));
+    return true;
+  } catch (e) {
+    if (e.name === 'UserNotFoundException') return false;
+    throw e;
+  }
+}
+
+async function signInExists(email) {
+  try {
+    await cognito.send(new AdminGetUserCommand({ UserPoolId: POOL_ID, Username: email }));
+    return true;
+  } catch (e) {
+    if (e.name === 'UserNotFoundException') return false;
+    throw e;
+  }
 }
 
 // POST /fleet/users/{email}/password  (admin only) — set someone's password
-async function handleSetUserPassword(event, claims) {
-  requireRole(claims, 'admin');
-
-  const email = decodeURIComponent((event.pathParameters || {}).email || '');
-  if (!email) return err(400, 'email path parameter required');
+async function handleSetUserPassword(event, access) {
+  const email = pathEmail(event);
   const parsed = parseSetPasswordBody(event.body);
   if (parsed.error) return err(400, parsed.error);
 
@@ -633,84 +797,185 @@ async function handleSetUserPassword(event, claims) {
     if (!r) throw e;
     return resp(r.status, r.body);
   }
+  audit(access, 'set_password', email, null, null);
   return resp(200, { email, message: 'Password updated.' });
 }
 
 // DELETE /fleet/users/{email}  (admin only)
-async function handleDeleteUser(event, claims) {
-  requireRole(claims, 'admin');
+// The record goes first: it is what gives access, and a token already issued
+// lasts an hour. If the account then can't be deleted, the same request again
+// finishes the job. Each request logs what it removed.
+async function handleDeleteUser(event, access) {
+  const email = pathEmail(event);
+  if (isOwnEmail(access, email)) return err(400, 'Cannot delete your own account');
 
-  const email = decodeURIComponent((event.pathParameters || {}).email || '');
-  if (!email) return err(400, 'email path parameter required');
-  if (email === claims.email) return err(400, 'Cannot delete your own account');
-
-  try {
-    await cognito.send(new AdminDeleteUserCommand({ UserPoolId: POOL_ID, Username: email }));
-  } catch (e) {
-    if (e.name === 'UserNotFoundException') return err(404, 'User not found');
-    throw e;
-  }
-
-  await ddb.send(new DeleteCommand({ TableName: USERS_TABLE, Key: { email } }));
+  const record = await deleteUserRecord(email);
+  if (record) audit(access, 'delete_user', email, storedAccess(record), null);
+  const hadSignIn = await deleteSignIn(email);
+  if (!record && !hadSignIn) return err(404, 'User not found');
+  if (!record) audit(access, 'delete_user', email, null, null);
   return resp(200, { email, message: 'User deleted.' });
 }
 
-// PATCH /fleet/users/{email}  (admin only)
-async function handleUpdateUser(event, claims) {
-  requireRole(claims, 'admin');
+// PATCH /fleet/users/{email}  { role, fleet_id, units }, any of them  (admin only)
+async function handleUpdateUser(event, access) {
+  const email = pathEmail(event);
+  const body = jsonBody(event);
+  if (['role', 'fleet_id', 'units'].every((field) => body[field] === undefined))
+    return err(400, 'role, fleet_id or units required');
+  const changesOwnRole = (role) =>
+    isOwnEmail(access, email) && body.role !== undefined && body.role !== role;
+  if (changesOwnRole(access.role)) return err(400, "You can't change your own role");
 
-  const email = decodeURIComponent((event.pathParameters || {}).email || '');
-  if (!email) return err(400, 'email path parameter required');
+  if (!await signInExists(email)) return err(404, 'User not found');
+  const current = await accessIo.getUser(email);
+  // Again with the role as it is now: someone may have changed it since.
+  if (changesOwnRole(current?.role)) return err(400, "You can't change your own role");
+  const before = storedAccess(current);
+  const next = await plannedAccess(current, body);
 
-  let body;
-  try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
+  if (!isDeepStrictEqual(before, next)) {
+    await updateUserAccess(email, current, next);
+    audit(access, 'update_user', email, before, next);
+  }
+  return resp(200, { email, ...next, message: 'User updated.' });
+}
 
-  const { role } = body;
-  if (!['admin', 'fm', 'maint', 'eu'].includes(role || ''))
-    return err(400, 'role must be one of: admin, fm, maint, eu');
+// Writes only the access attributes, and only if they are still what `current`
+// (the item, or null) holds. `next` was worked out from those, so writing it over
+// another admin's change would undo that change.
+async function updateUserAccess(email, current, next) {
+  const attributes = accessAttributes(next);
+  const all = ['role', 'fleet_id', 'units'];
+  const fields = Object.keys(attributes);
+  const absent = all.filter((f) => !fields.includes(f));
+  const stored = all.filter((f) => current?.[f] !== undefined);
+  const list = (items, text) => items.map(text).join(', ');
+  const unchanged = [
+    current ? 'attribute_exists(email)' : 'attribute_not_exists(email)',
+    ...all.map((f) => (stored.includes(f) ? `#${f} = :old_${f}` : `attribute_not_exists(#${f})`)),
+  ].join(' AND ');
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName:                 USERS_TABLE,
+      Key:                       { email },
+      UpdateExpression:          `SET ${list(fields, (f) => `#${f} = :${f}`)}`
+                                 + (absent.length ? ` REMOVE ${list(absent, (f) => `#${f}`)}` : ''),
+      ConditionExpression:       unchanged,
+      ExpressionAttributeNames:  Object.fromEntries(all.map((f) => [`#${f}`, f])),
+      ExpressionAttributeValues: Object.fromEntries([
+        ...fields.map((f) => [`:${f}`, attributes[f]]),
+        ...stored.map((f) => [`:old_${f}`, current[f]]),
+      ]),
+    }));
+  } catch (e) {
+    if (e.name === 'ConditionalCheckFailedException')
+      throw new ApiError(409, 'This user just changed. Try again.');
+    throw e;
+  }
+}
 
-  await ddb.send(new UpdateCommand({
-    TableName:                 USERS_TABLE,
-    Key:                       { email },
-    UpdateExpression:          'SET #r = :role',
-    ExpressionAttributeNames:  { '#r': 'role' },
-    ExpressionAttributeValues: { ':role': role },
-  }));
+// ── Fleets ────────────────────────────────────────────────────────────────────
+const FLEET_NAME_MAX = 60;
+const fleetView = ({ fleet_id, name, created_at }) => ({ fleet_id, name, created_at });
 
-  return resp(200, { email, role, message: 'Role updated.' });
+// GET /fleet/fleets  (admin only)
+async function handleListFleets() {
+  // Consistent, so a fleet is listed as soon as it is made.
+  const fleets = await scanAllPages((startKey) => ddb.send(new ScanCommand({
+    TableName: FLEETS_TABLE, ConsistentRead: true, ExclusiveStartKey: startKey,
+  })));
+  fleets.sort((a, b) => (a.fleet_id < b.fleet_id ? -1 : 1));
+  return resp(200, { fleets: fleets.map(fleetView) });
+}
+
+// POST /fleet/fleets  { fleet_id, name }  (admin only)
+async function handleCreateFleet(event, access) {
+  const body = jsonBody(event);
+  if (!isFleetId(body.fleet_id))
+    return err(400, 'fleet_id must be 2-64 capital letters, digits and dashes, and not start with a dash');
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name || name.length > FLEET_NAME_MAX) return err(400, `name must be 1-${FLEET_NAME_MAX} characters`);
+
+  const fleet = { fleet_id: body.fleet_id, name, created_by: access.email, created_at: Date.now() };
+  try {
+    await ddb.send(new PutCommand({
+      TableName: FLEETS_TABLE, Item: fleet, ConditionExpression: 'attribute_not_exists(fleet_id)',
+    }));
+  } catch (e) {
+    if (e.name === 'ConditionalCheckFailedException') return err(409, 'Fleet already exists');
+    throw e;
+  }
+  audit(access, 'create_fleet', fleet.fleet_id, null, { name });
+  return resp(201, { fleet: fleetView(fleet) });
+}
+
+// PUT /fleet/units/{unit}/fleet  { fleet_id }, or null to unassign  (admin only)
+// The unit doesn't have to have reported yet.
+async function handleAssignUnit(event, access, unit) {
+  if (isDemoUnit(unit)) return err(400, 'demo units cannot be in a fleet');
+  if (!isUnitName(unit))
+    return err(400, 'a unit name is 1-24 capital letters, digits and dashes, and starts with a letter');
+  const { fleet_id: fleetId } = jsonBody(event);
+  if (fleetId === undefined) return err(400, 'fleet_id required, or null to unassign');
+  if (fleetId !== null && !(isFleetId(fleetId) && await getFleet(fleetId))) return err(400, 'Unknown fleet');
+
+  const fleetOf = (item) => item?.fleet_id ?? null;
+  if (fleetOf(await accessIo.getUnit(unit)) !== fleetId) {
+    const { Attributes: replaced } = await ddb.send(fleetId === null
+      ? new DeleteCommand({ TableName: UNITS_TABLE, Key: { unit }, ReturnValues: 'ALL_OLD' })
+      : new PutCommand({
+        TableName: UNITS_TABLE,
+        Item: { unit, fleet_id: fleetId, assigned_by: access.email, assigned_at: Date.now() },
+        ReturnValues: 'ALL_OLD',
+      }));
+    // From the write itself: another admin may have moved the unit since the read.
+    const before = fleetOf(replaced);
+    if (before !== fleetId) audit(access, 'assign_unit', unit, before, fleetId);
+  }
+  return resp(200, { unit, fleet_id: fleetId });
 }
 
 // ── Own email-alerts preference (any role; always the caller's own email) ────
 
 // GET /fleet/me/alerts — off unless the person turned it on
-async function handleGetMyAlerts(claims) {
-  const r = await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { email: claims.email } }));
-  return resp(200, { email: claims.email, email_alerts: r.Item?.email_alerts === true });
+async function handleGetMyAlerts(event, access) {
+  const r = await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { email: access.email } }));
+  return resp(200, { email: access.email, email_alerts: r.Item?.email_alerts === true });
 }
 
 // PUT /fleet/me/alerts  { email_alerts: boolean }
-// Sets only this attribute, so a login with no users-table item yet gets one
-// without a role (it keeps defaulting to 'eu').
-async function handlePutMyAlerts(event, claims) {
+// Sets only this attribute, on a record an admin has already made.
+async function handlePutMyAlerts(event, access) {
   const parsed = parseAlertsBody(event.body);
   if (parsed.error) return err(400, parsed.error);
-  await ddb.send(new UpdateCommand({
-    TableName:                 USERS_TABLE,
-    Key:                       { email: claims.email },
-    UpdateExpression:          'SET #a = :on',
-    ExpressionAttributeNames:  { '#a': 'email_alerts' },
-    ExpressionAttributeValues: { ':on': parsed.email_alerts },
-  }));
-  return resp(200, { email: claims.email, email_alerts: parsed.email_alerts });
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName:                 USERS_TABLE,
+      Key:                       { email: access.email },
+      UpdateExpression:          'SET #a = :on',
+      ConditionExpression:       'attribute_exists(email)',
+      ExpressionAttributeNames:  { '#a': 'email_alerts' },
+      ExpressionAttributeValues: { ':on': parsed.email_alerts },
+    }));
+  } catch (e) {
+    if (e.name === 'ConditionalCheckFailedException') return err(403, 'Your account has no access yet');
+    throw e;
+  }
+  return resp(200, { email: access.email, email_alerts: parsed.email_alerts });
 }
 
 // ── Reports ───────────────────────────────────────────────────────────────────
 
-// GET /fleet/reports?start=-7d
-async function handleGetReports(event) {
+// GET /fleet/reports?start=-7d — totals over the units the caller can see
+async function handleGetReports(event, access) {
   const qs        = event.queryStringParameters || {};
   const start     = qs.start || '-7d';
   const safeStart = start.replace(/[^-0-9a-z]/gi, '');
+  const reply = (rows) => resp(200, { start: safeStart, generated_at: Date.now(), ...buildReports(rows) });
+
+  const scope = await listScope(access);
+  if (seesNothing(scope)) return reply({});
 
   await getInfluxToken();
   const queryApi = getInfluxClient().getQueryApi(INFLUX_ORG);
@@ -737,8 +1002,12 @@ async function handleGetReports(event) {
     queryApi.collectRows(faultCountFlux(safeStart)),
   ]);
 
-  const report = buildReports({ engineHrsFirstRows, engineHrsLastRows, faultRows });
-  return resp(200, { start: safeStart, generated_at: Date.now(), ...report });
+  const seen = (rows) => filterUnits(access, scope, rows, (r) => r.unit);
+  return reply({
+    engineHrsFirstRows: seen(engineHrsFirstRows),
+    engineHrsLastRows:  seen(engineHrsLastRows),
+    faultRows:          seen(faultRows),
+  });
 }
 
 // GET /fleet/releases — real OTA bundles available in S3 (for the Firmware tab)
@@ -754,21 +1023,26 @@ async function handleGetReleases() {
 }
 
 // ── Unit locations (Fleet map) ────────────────────────────────────────────────
-// GET /fleet/locations — assigned locations for every unit (+ fixed demo spots)
-async function handleListLocations() {
+// GET /fleet/locations — assigned locations of the units the caller can see. An
+// admin also gets the fixed demo spots and who set each location.
+async function handleListLocations(event, access) {
+  const scope = await listScope(access);
+  if (seesNothing(scope)) return resp(200, { locations: [] });
   const items = await scanAllPages((startKey) =>
     ddb.send(new ScanCommand({ TableName: LOCATIONS_TABLE, ExclusiveStartKey: startKey })));
-  return resp(200, { locations: mergeLocations(items, listDemoUnits()) });
+  const locations = mergeLocations(filterUnits(access, scope, items, (i) => i.unit),
+    access.all ? listDemoUnits() : []);
+  return resp(200, {
+    locations: access.all ? locations : locations.map(({ updated_by, ...rest }) => rest),
+  });
 }
 
-// Shared guard for location writes: path param, role, demo units.
-function locationWriteGuard(event, claims) {
-  const unit = (event.pathParameters || {}).unit;
-  if (!unit) return { error: err(400, 'unit path parameter required') };
-  if (!canWrite(claims.role || 'eu', 'location'))
-    return { error: err(403, `role "${claims.role || 'eu'}" not permitted to set unit locations`) };
-  if (isDemoUnit(unit)) return { error: err(400, 'demo units have fixed demo locations') };
-  return { unit };
+// Shared guard for location writes: role, demo units. The refusal, or null.
+function locationWriteRefusal(access, unit) {
+  if (!canWrite(access.role, 'location'))
+    return err(403, `role "${access.role}" not permitted to set unit locations`);
+  if (isDemoUnit(unit)) return err(400, 'demo units have fixed demo locations');
+  return null;
 }
 
 // Mirror an assigned location (or a clear) into the unit's shadow as
@@ -797,93 +1071,113 @@ async function syncLocationShadow(unit, value) {
 }
 
 // PATCH /fleet/units/{unit}/location — set or move a unit's assigned location
-async function handleSetLocation(event, claims) {
-  const g = locationWriteGuard(event, claims);
-  if (g.error) return g.error;
+async function handleSetLocation(event, access, unit) {
+  const refusal = locationWriteRefusal(access, unit);
+  if (refusal) return refusal;
   let body;
   try { body = JSON.parse(event.body || '{}'); } catch { return err(400, 'Invalid JSON'); }
   const v = validateLocation(body);
   if (!v.ok) return err(400, v.error);
 
   const item = {
-    unit: g.unit,
+    unit,
     lat: v.value.lat,
     lon: v.value.lon,
-    updated_by: claims.email || null,
+    updated_by: access.email,
     updated_at: Date.now(),
   };
   if (v.value.label) item.label = v.value.label;
   await ddb.send(new PutCommand({ TableName: LOCATIONS_TABLE, Item: item }));
-  const unit_synced = await syncLocationShadow(g.unit, v.value);
+  const unit_synced = await syncLocationShadow(unit, v.value);
   return resp(200, { location: { ...item, label: item.label || null, source: 'assigned' }, unit_synced });
 }
 
 // DELETE /fleet/units/{unit}/location — remove a unit's assigned location
-async function handleClearLocation(event, claims) {
-  const g = locationWriteGuard(event, claims);
-  if (g.error) return g.error;
+async function handleClearLocation(event, access, unit) {
+  const refusal = locationWriteRefusal(access, unit);
+  if (refusal) return refusal;
   const res = await ddb.send(new DeleteCommand({
     TableName: LOCATIONS_TABLE,
-    Key: { unit: g.unit },
+    Key: { unit },
     ReturnValues: 'ALL_OLD',
   }));
   if (!res.Attributes) return err(404, 'no location set for this unit');
-  const unit_synced = await syncLocationShadow(g.unit, null);
-  return resp(200, { unit: g.unit, cleared: true, unit_synced });
+  const unit_synced = await syncLocationShadow(unit, null);
+  return resp(200, { unit, cleared: true, unit_synced });
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────
+// One handler for each route in ROUTE_RULES.
+const HANDLERS = {
+  'POST /auth/login':           handleLogin,
+  'POST /auth/refresh':         handleRefresh,
+  'POST /auth/forgot-password': handleForgotPassword,
+  'POST /auth/reset-password':  handleResetPassword,
+
+  'GET /fleet/units':                    handleListUnits,
+  'GET /fleet/units/{unit}/latest':      handleGetLatest,
+  'GET /fleet/units/{unit}/telemetry':   handleGetTelemetry,
+  'GET /fleet/units/{unit}/faults':      handleGetFaults,
+  'GET /fleet/units/{unit}/maintenance': handleGetMaintenance,
+  'POST /fleet/units/{unit}/command':    handleCommand,
+  'PATCH /fleet/units/{unit}/location':  handleSetLocation,
+  'DELETE /fleet/units/{unit}/location': handleClearLocation,
+  'PUT /fleet/units/{unit}/fleet':       handleAssignUnit,
+  'GET /fleet/shadow':                   handleGetShadow,
+  'POST /fleet/config':                  handleSetConfig,
+  'POST /fleet/maintenance':             handleAddMaintenance,
+
+  'GET /fleet/reports':   handleGetReports,
+  'GET /fleet/locations': handleListLocations,
+  'GET /fleet/releases':  handleGetReleases,
+  'GET /fleet/fleets':    handleListFleets,
+  'POST /fleet/fleets':   handleCreateFleet,
+
+  'GET /fleet/users':                   handleListUsers,
+  'POST /fleet/users':                  handleCreateUser,
+  'PATCH /fleet/users/{email}':         handleUpdateUser,
+  'DELETE /fleet/users/{email}':        handleDeleteUser,
+  'POST /fleet/users/{email}/password': handleSetUserPassword,
+
+  'GET /fleet/me/alerts': handleGetMyAlerts,
+  'PUT /fleet/me/alerts': handlePutMyAlerts,
+};
+
+// Checks the request against its rule, then runs its handler. The unit check
+// comes before the role check and everything in the handler, so a unit the
+// caller can't see gets the same reply whether or not it exists.
+async function dispatch(event) {
+  const { routeKey } = event;
+  const rule = Object.hasOwn(ROUTE_RULES, routeKey) ? ROUTE_RULES[routeKey] : null;
+  if (rule?.public) return HANDLERS[routeKey](event);
+
+  const claims = await authenticate(event);
+  const access = await resolveAccess(claims.email, accessIo);
+  if (!rule) return err(403, 'Route not allowed');
+
+  let unit;
+  if (rule.unit) {
+    const requested = requestedUnit(rule.unit, event);
+    if (requested.error) return err(400, requested.error);
+    unit = requested.unit;
+    if (!await canSeeUnit(access, unit, accessIo)) return err(404, 'Unit not found');
+  }
+  if (rule.roles && !rule.roles.includes(access.role))
+    return err(403, `Role '${access.role}' cannot perform this action`);
+
+  return HANDLERS[routeKey](event, access, unit);
+}
+
 exports.handler = async (event) => {
-  const method = event.requestContext?.http?.method || event.httpMethod || '';
-  const path   = event.requestContext?.http?.path   || event.path       || '';
-
   try {
-    // Public routes
-    if (method === 'POST' && path.endsWith('/auth/login'))   return await handleLogin(event);
-    if (method === 'POST' && path.endsWith('/auth/refresh')) return await handleRefresh(event);
-    if (method === 'POST' && path.endsWith('/auth/forgot-password')) return await handleForgotPassword(event);
-    if (method === 'POST' && path.endsWith('/auth/reset-password'))  return await handleResetPassword(event);
-
-    // Protected routes
-    const claims = await authenticate(event);
-
-    if (path.endsWith('/fleet/me/alerts')) {
-      if (method === 'GET') return await handleGetMyAlerts(claims);
-      if (method === 'PUT') return await handlePutMyAlerts(event, claims);
-    }
-    if (method === 'GET'  && path.endsWith('/fleet/units'))    return await handleListUnits();
-    if (method === 'GET'  && path.endsWith('/fleet/shadow'))   return await handleGetShadow(event);
-    if (method === 'POST' && path.endsWith('/fleet/config'))   return await handleSetConfig(event, claims);
-    if (method === 'POST' && path.endsWith('/fleet/maintenance')) return await handleAddMaintenance(event, claims);
-    if (method === 'GET'  && path.endsWith('/fleet/users'))    return await handleListUsers(claims);
-    if (method === 'POST' && path.endsWith('/fleet/users'))    return await handleCreateUser(event, claims);
-    if (method === 'GET'  && path.endsWith('/fleet/reports'))  return await handleGetReports(event);
-    if (method === 'GET'  && path.endsWith('/fleet/releases')) return await handleGetReleases();
-    if (method === 'GET'  && path.endsWith('/fleet/locations')) return await handleListLocations();
-
-    if (path.includes('/fleet/units/')) {
-      if (path.endsWith('/location')) {
-        if (method === 'PATCH')  return await handleSetLocation(event, claims);
-        if (method === 'DELETE') return await handleClearLocation(event, claims);
-      }
-      if (path.endsWith('/latest'))       return await handleGetLatest(event);
-      if (path.endsWith('/telemetry'))    return await handleGetTelemetry(event);
-      if (path.endsWith('/faults'))       return await handleGetFaults(event);
-      if (path.endsWith('/maintenance'))  return await handleGetMaintenance(event);
-      if (method === 'POST' && path.endsWith('/command')) return await handleCommand(event, claims);
-    }
-
-    if (path.includes('/fleet/users/')) {
-      if (method === 'POST' && path.endsWith('/password')) return await handleSetUserPassword(event, claims);
-      if (method === 'DELETE') return await handleDeleteUser(event, claims);
-      if (method === 'PATCH')  return await handleUpdateUser(event, claims);
-    }
-
-    return err(404, `No route for ${method} ${path}`);
-
+    return await dispatch(event);
   } catch (e) {
-    if (e.statusCode) return err(e.statusCode, e.message);
+    if (e instanceof ApiError) return err(e.status, e.message);
     console.error('Unhandled error:', e);
     return err(500, 'Internal server error');
   }
 };
+
+exports.HANDLERS = HANDLERS;
+exports.accessIo = accessIo;
+exports.identityFromIdToken = identityFromIdToken;

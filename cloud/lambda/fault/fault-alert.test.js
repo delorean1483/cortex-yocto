@@ -191,7 +191,7 @@ function memoryIo() {
     const res = await handleFault(msg(1), io, URL, 0);
     assert.deepStrictEqual(calls, ['lastFault', 'writeFault', 'sendAlert']);
     assert.deepStrictEqual(records, [{ unit: 'TRUCK-001', tsMs: TS, fields: faultFields(ev(1)) }]);
-    assert.deepStrictEqual(sent, [faultEmail('fault', ev(1), null, URL)]);
+    assert.deepStrictEqual(sent, [{ ...faultEmail('fault', ev(1), null, URL), unit: 'TRUCK-001' }]);
     assert.deepStrictEqual(res, { email: 'fault' });
   });
 
@@ -204,6 +204,13 @@ function memoryIo() {
       '[EcoFleet] Fault — TRUCK-001: Low oil pressure',
       '[EcoFleet] Recovered — TRUCK-001: Low oil pressure cleared',
     ]);
+  });
+
+  await check('the cleared email names its unit too', async () => {
+    const { io, sent } = memoryIo();
+    await handleFault(msg(1), io, URL, 0);
+    await handleFault(msg(0, TS + MIN), io, URL, 0);
+    assert.deepStrictEqual(sent[1], { ...faultEmail('cleared', ev(0, TS + MIN), prev(1, TS), URL), unit: 'TRUCK-001' });
   });
 
   await check('a redelivered message is written again but not emailed again', async () => {

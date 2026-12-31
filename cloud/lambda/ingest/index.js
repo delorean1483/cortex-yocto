@@ -9,6 +9,7 @@ const { InfluxDB, Point } = require('@influxdata/influxdb-client');
 const { mapTelemetry } = require('./telemetry-map');
 const { checkBattery } = require('./battery-check');
 const { sendAlert, sesEmailInput } = require('./alert-mail');
+const { alertReads } = require('./alert-reads');
 const { AWS_CLIENT_OPTS } = require('./net-limits');
 
 const REGION     = process.env.AWS_REGION || 'us-east-1';
@@ -18,6 +19,7 @@ const BUCKET     = process.env.INFLUX_BUCKET || 'telemetry';
 
 const BATTERY_ALERTS_TABLE = process.env.BATTERY_ALERTS_TABLE || 'ecofleet-prod-battery-alerts';
 const USERS_TABLE          = process.env.USERS_TABLE          || 'ecofleet-prod-users';
+const UNITS_TABLE          = process.env.UNITS_TABLE          || 'ecofleet-prod-units';
 const ALERT_FROM           = process.env.ALERT_FROM           || '';
 const DASHBOARD_URL        = process.env.DASHBOARD_URL        || 'https://frontend-murex-xi-74.vercel.app';
 
@@ -53,22 +55,8 @@ async function saveState(unit, state, prevVer) {
   }
 }
 
-async function scanUsers() {
-  const items = [];
-  let ExclusiveStartKey;
-  do {
-    const page = await ddb.send(new ScanCommand({
-      TableName: USERS_TABLE, ExclusiveStartKey,
-      ProjectionExpression: '#e, #a', ExpressionAttributeNames: { '#e': 'email', '#a': 'email_alerts' },
-    }));
-    items.push(...(page.Items || []));
-    ExclusiveStartKey = page.LastEvaluatedKey;
-  } while (ExclusiveStartKey);
-  return items;
-}
-
 const mailIo = {
-  scanUsers,
+  ...alertReads({ ddb, ScanCommand, GetCommand, usersTable: USERS_TABLE, unitsTable: UNITS_TABLE }),
   sendEmail: (m) => ses.send(new SendEmailCommand(sesEmailInput(m))),
   publish: ({ subject, text }) => sns.send(new PublishCommand({
     TopicArn: process.env.SNS_TOPIC_ARN, Subject: subject, Message: text,

@@ -6,6 +6,9 @@ Both need your credentials, so these are run by you, not CI.
 Prereqs: `aws` CLI (profile `ecofleet`), `terraform`, `jq`, `zip`, Node ≥ 18,
 and the `vercel` CLI (`npm i -g vercel`).
 
+Releasing fleet access for the first time? Follow [section 4](#4-rollout-fleet-access):
+its order matters.
+
 ---
 
 ## 1. Backend — Lambdas + config
@@ -17,17 +20,24 @@ script pushes updated code.
 **a. Apply the env-var change** (adds `DEMO_UNITS=on` to the api Lambda):
 
 ```bash
-cd cloud/terraform
-terraform plan      # review: only the api Lambda env should change
-terraform apply
+cd cloud/terraform &&
+terraform plan -out=tfplan
+```
+
+Read the plan: only the api Lambda env should change. Then:
+
+```bash
+terraform apply tfplan &&
+cd ../..
 ```
 
 **b. Push the reconciled code:**
 
 ```bash
-AWS_PROFILE=ecofleet ./scripts/deploy-lambda.sh        # all three
-# or one at a time: ./scripts/deploy-lambda.sh ingest|api|fault
+AWS_PROFILE=ecofleet ./scripts/deploy-lambda.sh
 ```
+
+That deploys all three. For one, add its name: `ingest`, `api` or `fault`.
 
 The script installs prod deps, zips (excluding `*.test.js`), and calls
 `update-function-code` **once** with `wait function-updated` on both sides —
@@ -59,8 +69,9 @@ override with `VITE_API_URL` if needed):
 
 ```bash
 cd cloud/frontend
-# optional: vercel env add VITE_API_URL production   # if the API URL differs
 ```
+
+Only if the API URL differs: `vercel env add VITE_API_URL production`.
 
 **b. Deploy:**
 
@@ -76,12 +87,235 @@ with a Cognito user.
 
 ## 3. Post-deploy checks
 
-- Dashboard lists the real unit + three `(demo)` peers (if `DEMO_UNITS=on`).
+- Signed in as an admin, the dashboard lists the real unit + three `(demo)`
+  peers (if `DEMO_UNITS=on`). Other roles see only their fleet's real units.
 - A unit's **Heater** / **Overview** tabs show live contract fields.
 - **Remote control**: as admin/fleet-manager, heater on/off + APU start/stop +
   OTA prompt a confirm and write the device shadow; as end-user they're
   disabled. Demo units reject writes.
 - **Reports** shows fleet totals (runtime, est. fuel saved, MTBF, faults).
+
+---
+
+## 4. Rollout: fleet access
+
+Who sees what is in `CONTRACT.md` section 5. The order is **Terraform, then the
+three Lambdas, then the dashboard**: the API needs the new tables and IAM before
+its code is deployed.
+
+Until a fleet exists and units are assigned to it, only admins see units and get
+alert emails. Create no accounts until Step 6.
+
+```bash
+export AWS_PROFILE=ecofleet AWS_REGION=us-east-1
+POOL_ID=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='ecofleet-prod-user-pool'].Id" --output text)
+```
+
+**Step 1. Check the existing accounts.** Every one needs `role: admin` in the
+users table (under exactly the same email) and `email_verified: true` in
+Cognito, or it will be locked out.
+
+```bash
+aws dynamodb scan --table-name ecofleet-prod-users \
+  --query 'Items[].{email: email.S, role: role.S}' --output table
+aws cognito-idp list-users --user-pool-id "$POOL_ID" \
+  --query 'Users[].Attributes[?Name==`email` || Name==`email_verified`].Value' --output table
+```
+
+**Step 2. Terraform.** Run it, and Step 3, from an up-to-date `main` with this
+change merged, in the checkout that holds `terraform.tfvars` (git-ignored, so a
+fresh clone doesn't have it). Both steps use the same commit.
+
+```bash
+git switch main &&
+git pull --ff-only &&
+git rev-parse --short HEAD
+```
+
+```bash
+cd cloud/terraform &&
+terraform plan -out=tfplan
+```
+
+Read the plan. Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
+routes, point-in-time recovery and deletion protection on existing tables, and
+in-place changes to the Cognito user pool and client.
+
+> **Stop if the plan replaces or destroys anything, or changes anything not
+> listed above**, above all the InfluxDB server, a table, the user pool or the
+> app client. Replacing the pool or the client breaks every login.
+
+Only when the plan is as expected, apply it:
+
+```bash
+terraform apply tfplan &&
+cd ../..
+```
+
+**Step 3. Lambdas.** Note each `CodeSha256`, deploy all three, and check that
+each one changed.
+
+```bash
+shas() { for f in api ingest fault-handler; do
+  echo "$f $(aws lambda get-function-configuration --function-name ecofleet-prod-$f \
+    --query CodeSha256 --output text)"; done; }
+shas
+```
+
+```bash
+./scripts/deploy-lambda.sh &&
+shas
+```
+
+If an admin sees no units afterwards, sign out and in again.
+
+**Step 4. Dashboard**, with its fleet access changes merged. While PR #126 is
+open, deploy `main` merged with its branch `fix/heater-refusal-final`:
+production already has its screens. The merge is local; don't push it. If the
+merge stops on a conflict, nothing is deployed.
+
+```bash
+git fetch origin &&
+git switch --detach origin/main &&
+git merge --no-edit origin/fix/heater-refusal-final &&
+cd cloud/frontend &&
+npm ci &&
+vercel --prod &&
+cd ../..
+```
+
+Once #126 is merged, use this instead:
+
+```bash
+git fetch origin &&
+git switch --detach origin/main &&
+cd cloud/frontend &&
+npm ci &&
+vercel --prod &&
+cd ../..
+```
+
+**Step 5. Create the first fleet** and assign TRUCK-001 and the bench units to
+it (Unit settings, as an admin), except one bench unit. Leave that one
+unassigned until the role tests are done, so there is a real unit outside the
+fleet to test. The `eu` test needs two units in the fleet; if there is only one,
+add a second by typed name and unassign it after the tests.
+
+**Step 6. Test each non-admin role.** Create one test login each for `fm`,
+`maint` and `eu`, giving `eu` some but not all of the fleet's units. Sign in on
+the live site with each and check what it can see and change. Then call the API
+directly for the unassigned bench unit and, as `eu`, also for a unit in the
+fleet that isn't assigned to them. Each answer must be
+`404 {"error":"Unit not found"}`:
+
+```bash
+API=https://tphro82ot9.execute-api.us-east-1.amazonaws.com &&
+TOKEN=$(curl -s "$API/auth/login" -H 'Content-Type: application/json' \
+  -d '{"email":"<test login>","password":"<password>"}' | jq -r .token) &&
+curl -i "$API/fleet/units/<unit>/latest" -H "Authorization: Bearer $TOKEN"
+```
+
+Delete the test logins, then assign the last bench unit.
+
+**Step 7. Only then create customer accounts.**
+
+### Rollback
+
+Do these in order, from the repository root, for the API and the alert Lambdas
+(`ingest`, `fault`) alike.
+
+> Until you have rolled forward, don't create or re-enable accounts, or change
+> roles.
+>
+> Never apply Terraform from an older commit. The new tables and settings stay.
+
+```bash
+export AWS_PROFILE=ecofleet AWS_REGION=us-east-1 &&
+POOL_ID=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='ecofleet-prod-user-pool'].Id" --output text)
+```
+
+**a. Disable every non-admin account.** First build the list. It stops without
+one if either lookup fails or no admin is found.
+
+```bash
+rm -f ~/non-admins.txt
+ADMINS=$(aws dynamodb scan --table-name ecofleet-prod-users \
+  --filter-expression '#r = :admin' --expression-attribute-names '{"#r":"role"}' \
+  --expression-attribute-values '{":admin":{"S":"admin"}}' \
+  --query 'Items[].email.S' --output text) &&
+ADMINS=$(printf '%s\n' "$ADMINS" | tr '\t' '\n' | grep @) &&
+USERS=$(aws cognito-idp list-users --user-pool-id "$POOL_ID" \
+  --query 'Users[].Attributes[?Name==`email`].Value' --output text) &&
+USERS=$(printf '%s\n' "$USERS" | tr '\t' '\n' | grep @) &&
+{ printf '%s\n' "$USERS" | grep -vxF "$ADMINS" > ~/non-admins.txt || [ $? -eq 1 ]; } &&
+cat ~/non-admins.txt ||
+echo "STOP: the list was not built"
+```
+
+Read the list: no admin may be on it. Then:
+
+```bash
+while read -r email; do
+  aws cognito-idp admin-disable-user --user-pool-id "$POOL_ID" --username "$email"
+done < ~/non-admins.txt
+```
+
+**b. Wait an hour**, so that tokens already issued expire.
+
+**c. Turn off alert emails on every non-admin record.**
+
+```bash
+aws dynamodb scan --table-name ecofleet-prod-users \
+  --filter-expression 'NOT #r = :admin' --expression-attribute-names '{"#r":"role"}' \
+  --expression-attribute-values '{":admin":{"S":"admin"}}' \
+  --query 'Items[].email.S' --output text | tr '\t' '\n' | grep @ |
+while read -r email; do
+  aws dynamodb update-item --table-name ecofleet-prod-users \
+    --key "{\"email\":{\"S\":\"$email\"}}" \
+    --update-expression 'SET email_alerts = :off' \
+    --expression-attribute-values '{":off":{"BOOL":false}}'
+done
+```
+
+**d. Deploy the older code.** Just before deploying, rebuild the disable list
+with the first block in **a** and check it again. If it has a name that wasn't
+there before, run the disable block again, wait another hour and repeat step c.
+
+The commit to deploy is the one that was live before this rollout, normally
+`main` just before this change was merged. Put it in the first line:
+
+```bash
+OLD_COMMIT=paste-the-commit-here
+git worktree add --detach ../rollback "$OLD_COMMIT" &&
+../rollback/scripts/deploy-lambda.sh &&
+git worktree remove --force ../rollback
+```
+
+If the deploy stops partway, run `../rollback/scripts/deploy-lambda.sh` again
+until all three are done, then remove the worktree with the last line.
+
+The dashboard goes back as well: in the Vercel project, use **Instant Rollback**
+and pick the deployment that was live before this rollout.
+
+**To roll forward again**, repeat Steps 3 and 4. After an Instant Rollback,
+Vercel stops putting new deployments live by itself, so promote the new one with
+the URL that `vercel --prod` printed:
+
+```bash
+vercel promote <deployment-url>
+```
+
+Check that the live site serves the new dashboard. Only then re-enable the
+accounts. Take out of the list any account that was disabled before the
+rollback. People turn their email alerts back on themselves.
+
+```bash
+while read -r email; do
+  aws cognito-idp admin-enable-user --user-pool-id "$POOL_ID" --username "$email"
+done < ~/non-admins.txt
+```
 
 ---
 

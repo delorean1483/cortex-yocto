@@ -15,6 +15,12 @@ resource "aws_dynamodb_table" "maintenance" {
     type = "N"
   }
 
+  deletion_protection_enabled = true
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
   tags = { Project = var.project }
 }
 
@@ -29,6 +35,65 @@ resource "aws_dynamodb_table" "users" {
   attribute {
     name = "email"
     type = "S"
+  }
+
+  deletion_protection_enabled = true
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = { Project = var.project }
+}
+
+# ── DynamoDB: fleets ──────────────────────────────────────────────────────────
+resource "aws_dynamodb_table" "fleets" {
+  name         = "${var.project}-${var.env}-fleets"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "fleet_id"
+
+  attribute {
+    name = "fleet_id"
+    type = "S"
+  }
+
+  deletion_protection_enabled = true
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = { Project = var.project }
+}
+
+# ── DynamoDB: which fleet each unit is in ─────────────────────────────────────
+# One item per assigned unit; no item means unassigned. The index only builds
+# lists: a decision about one unit reads the table (cloud/lambda/api/access.js).
+resource "aws_dynamodb_table" "units" {
+  name         = "${var.project}-${var.env}-units"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "unit"
+
+  attribute {
+    name = "unit"
+    type = "S"
+  }
+
+  attribute {
+    name = "fleet_id"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "fleet_id-index"
+    hash_key        = "fleet_id"
+    projection_type = "ALL"
+  }
+
+  deletion_protection_enabled = true
+
+  point_in_time_recovery {
+    enabled = true
   }
 
   tags = { Project = var.project }
@@ -93,6 +158,35 @@ resource "aws_iam_role_policy" "lambda_dynamodb" {
           "dynamodb:Scan",
         ]
         Resource = aws_dynamodb_table.users.arn
+      },
+      {
+        Sid    = "DynamoDBFleets"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Scan",
+          "dynamodb:Query",
+        ]
+        Resource = aws_dynamodb_table.fleets.arn
+      },
+      {
+        Sid    = "DynamoDBUnits"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:Scan",
+          "dynamodb:Query",
+        ]
+        Resource = aws_dynamodb_table.units.arn
+      },
+      {
+        Sid      = "DynamoDBUnitsIndex"
+        Effect   = "Allow"
+        Action   = "dynamodb:Query"
+        Resource = "${aws_dynamodb_table.units.arn}/index/*"
       },
       {
         Sid    = "DynamoDBUnitLocations"

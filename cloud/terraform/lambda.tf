@@ -132,6 +132,7 @@ resource "aws_lambda_function" "ingest" {
       # Low-battery alerts (battery-check.js) and delivery (alert-mail.js)
       BATTERY_ALERTS_TABLE = aws_dynamodb_table.battery_alerts.name
       USERS_TABLE          = aws_dynamodb_table.users.name
+      UNITS_TABLE          = aws_dynamodb_table.units.name
       SNS_TOPIC_ARN        = aws_sns_topic.alerts.arn
       ALERT_FROM           = var.alert_from
       DASHBOARD_URL        = var.dashboard_url
@@ -173,6 +174,7 @@ resource "aws_lambda_function" "fault_handler" {
       SNS_TOPIC_ARN     = aws_sns_topic.alerts.arn
       # Delivery (alert-mail.js): SNS until ALERT_FROM is set, then SES per person
       USERS_TABLE   = aws_dynamodb_table.users.name
+      UNITS_TABLE   = aws_dynamodb_table.units.name
       ALERT_FROM    = var.alert_from
       DASHBOARD_URL = var.dashboard_url
     }
@@ -213,6 +215,8 @@ resource "aws_lambda_function" "api" {
       MAINTENANCE_TABLE    = aws_dynamodb_table.maintenance.name
       USERS_TABLE          = aws_dynamodb_table.users.name
       LOCATIONS_TABLE      = aws_dynamodb_table.unit_locations.name
+      UNITS_TABLE          = aws_dynamodb_table.units.name
+      FLEETS_TABLE         = aws_dynamodb_table.fleets.name
       # "on" adds labeled (demo) peer units to fleet screens so they aren't
       # sparse with a single real device; "off" shows only real units.
       DEMO_UNITS = "on"

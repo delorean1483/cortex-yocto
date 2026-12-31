@@ -44,10 +44,16 @@ const reading = (batt_v) => ({ unit: 'TRUCK-001', batt_v, ts: NOW });
   await check("sends the rule's email after the state write wins", async () => {
     const { io, sent, store } = memoryIo(HELD_LOW);
     const res = await checkBattery(reading(11.8), NOW, io, URL);
-    assert.deepStrictEqual(sent, [batteryEmail('low', 'TRUCK-001', 11.8, NOW, URL)]);
+    assert.deepStrictEqual(sent, [{ ...batteryEmail('low', 'TRUCK-001', 11.8, NOW, URL), unit: 'TRUCK-001' }]);
     assert.strictEqual(store.item.ver, 2);
     assert.strictEqual(store.item.state.alerting, true);
     assert.deepStrictEqual(res, { email: 'low', delivery: DELIVERY });
+  });
+
+  await check('the cleared email names its unit too', async () => {
+    const { io, sent } = memoryIo({ ...INITIAL_STATE, alerting: true, lastV: 11.8, lastSentMs: NOW, runKind: 'high', runSinceMs: NOW - HOLD_MS });
+    await checkBattery(reading(13.2), NOW, io, URL);
+    assert.deepStrictEqual(sent, [{ ...batteryEmail('recovered', 'TRUCK-001', 13.2, NOW, URL), unit: 'TRUCK-001' }]);
   });
 
   await check('no write when the rule reports no change', async () => {

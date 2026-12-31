@@ -4,10 +4,11 @@ const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client
 const { SNSClient, PublishCommand }                   = require('@aws-sdk/client-sns');
 const { SESv2Client, SendEmailCommand }               = require('@aws-sdk/client-sesv2');
 const { DynamoDBClient }                              = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, ScanCommand }         = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBDocumentClient, GetCommand, ScanCommand } = require('@aws-sdk/lib-dynamodb');
 const { InfluxDB, Point, flux }                       = require('@influxdata/influxdb-client');
 const { sendAlert, sesEmailInput }                    = require('./alert-mail');
 const { handleFault }                                 = require('./fault-alert');
+const { alertReads }                                  = require('./alert-reads');
 const { AWS_CLIENT_OPTS }                             = require('./net-limits');
 
 const REGION     = process.env.AWS_REGION || 'us-east-1';
@@ -16,6 +17,7 @@ const INFLUX_ORG = process.env.INFLUX_ORG    || 'ecofleet';
 const BUCKET     = process.env.INFLUX_BUCKET || 'faults';
 
 const USERS_TABLE   = process.env.USERS_TABLE   || 'ecofleet-prod-users';
+const UNITS_TABLE   = process.env.UNITS_TABLE   || 'ecofleet-prod-units';
 const ALERT_FROM    = process.env.ALERT_FROM    || '';
 const DASHBOARD_URL = process.env.DASHBOARD_URL || 'https://frontend-murex-xi-74.vercel.app';
 
@@ -27,21 +29,9 @@ const ses = new SESv2Client({ region: REGION, ...AWS_CLIENT_OPTS });
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION, ...AWS_CLIENT_OPTS }));
 
 // Delivery for alert-mail.js: SNS topic until ALERT_FROM is set, then SES to
-// every users-table item with email_alerts = true.
+// every users-table item with email_alerts = true that can see the unit.
 const mailIo = {
-  scanUsers: async () => {
-    const items = [];
-    let ExclusiveStartKey;
-    do {
-      const page = await ddb.send(new ScanCommand({
-        TableName: USERS_TABLE, ExclusiveStartKey,
-        ProjectionExpression: '#e, #a', ExpressionAttributeNames: { '#e': 'email', '#a': 'email_alerts' },
-      }));
-      items.push(...(page.Items || []));
-      ExclusiveStartKey = page.LastEvaluatedKey;
-    } while (ExclusiveStartKey);
-    return items;
-  },
+  ...alertReads({ ddb, ScanCommand, GetCommand, usersTable: USERS_TABLE, unitsTable: UNITS_TABLE }),
   sendEmail: (m) => ses.send(new SendEmailCommand(sesEmailInput(m))),
   publish: ({ subject, text }) => sns.send(new PublishCommand({
     TopicArn: process.env.SNS_TOPIC_ARN, Subject: subject, Message: text,
@@ -93,7 +83,7 @@ async function writeFault(unit, tsMs, f) {
 
 // IoT rule `SELECT * FROM 'ecofleet/+/faults'` delivers the agent's message as
 // the event. Email goes to the SNS topic until ALERT_FROM is set, then to
-// everyone who turned email alerts on.
+// everyone who turned email alerts on and can see the unit.
 exports.handler = async (event) => {
   await handleFault(event, {
     lastFault,

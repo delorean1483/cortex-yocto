@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # EcoFleet — create-fleet-user.sh
 # Creates a Cognito user in the EcoFleet user pool.
-# AWS sends a temporary password to the email; user must change it on first login.
+# Before the person can sign in, an admin must set their password, role and fleet
+# on the dashboard's Users page. Cognito also emails them a temporary password,
+# which the dashboard sign-in doesn't use.
 #
-# Usage: create-fleet-user.sh <email> [fleet_id]
-# Example: create-fleet-user.sh skang@protekweb.com
+# Usage: create-fleet-user.sh <email>
+# Example: create-fleet-user.sh person@example.com
 
 set -euo pipefail
 
@@ -13,8 +15,9 @@ PROJECT="ecofleet"
 ENV="prod"
 export AWS_PROFILE="${AWS_PROFILE:-ecofleet}"
 
-EMAIL="${1:?Usage: create-fleet-user.sh <email> [fleet_id]}"
-FLEET_ID="${2:-}"
+EMAIL="${1:?Usage: create-fleet-user.sh <email>}"
+# Lowercase: sign-in lowercases typed addresses, and Cognito compares case.
+EMAIL=$(printf '%s' "$EMAIL" | tr '[:upper:]' '[:lower:]')
 POOL_NAME="${PROJECT}-${ENV}-user-pool"
 
 echo "==> Looking up Cognito user pool: ${POOL_NAME}"
@@ -35,9 +38,6 @@ ATTRS=(
   "Name=email,Value=${EMAIL}"
   "Name=email_verified,Value=true"
 )
-if [[ -n "$FLEET_ID" ]]; then
-  ATTRS+=("Name=custom:fleet_id,Value=${FLEET_ID}")
-fi
 
 echo "==> Creating user: ${EMAIL}"
 aws cognito-idp admin-create-user \
@@ -50,6 +50,6 @@ aws cognito-idp admin-create-user \
   | jq -r '"    Status: " + .User.UserStatus'
 
 echo ""
-echo "==> Done. Temporary password sent to ${EMAIL}."
-[[ -n "$FLEET_ID" ]] && echo "    Fleet ID: ${FLEET_ID}"
-echo "    User must change password on first login (Cognito FORCE_CHANGE_PASSWORD)."
+echo "==> Done. Account created for ${EMAIL}."
+echo "    Before they can sign in, an admin must set their password, role and fleet"
+echo "    on the dashboard's Users page."

@@ -21,24 +21,69 @@ jobs:
       - name: Install fault Lambda deps
         working-directory: cloud/lambda/fault
         run: npm ci
-      - name: Fault event rule tests
-        working-directory: cloud/lambda/fault
-        run: node fault-alert.test.js
-      # No npm deps: these only require local files.
-      - name: Alert email tests
-        working-directory: cloud/lambda/shared
-        run: node alert-mail.test.js
-      - name: Low-battery rule tests
-        working-directory: cloud/lambda/ingest
-        run: node battery-alert.test.js && node battery-check.test.js
-      # Real SDK clients against a server that never answers: catches an SDK
-      # upgrade that changes how the time limits apply (shared/net-limits.js).
+      # shared/ needs no npm deps; fault/ and ingest/ use their own.
       - name: Install ingest Lambda deps
         working-directory: cloud/lambda/ingest
         run: npm ci
-      - name: AWS call time limits
-        working-directory: cloud/lambda/ingest
-        run: node net-limits.test.js
+      # Every test file in the three folders, so a new one can't be left out.
+      # A folder with no test files fails too. ingest/net-limits.test.js runs
+      # real SDK clients against a server that never answers: it catches an SDK
+      # upgrade that changes how the time limits apply (shared/net-limits.js).
+      - name: Alert, telemetry and access-rule tests
+        working-directory: cloud/lambda
+        run: |
+          set -e
+          shopt -s nullglob
+          for dir in shared fault ingest; do
+            tests=("$dir"/*.test.js)
+            if [ "${#tests[@]}" -eq 0 ]; then echo "No test files in $dir"; exit 1; fi
+            for t in "${tests[@]}"; do
+              echo "== $t"
+              (cd "$dir" && node "${t##*/}")
+            done
+          done
+
+  api-access:
+    name: API and fleet access (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install API Lambda deps
+        working-directory: cloud/lambda/api
+        run: npm ci
+      - name: API tests
+        working-directory: cloud/lambda/api
+        run: |
+          set -e
+          shopt -s nullglob
+          tests=(*.test.js)
+          if [ "${#tests[@]}" -eq 0 ]; then echo "No test files found"; exit 1; fi
+          for t in "${tests[@]}"; do
+            echo "== $t"
+            node "$t"
+          done
+      # The rule the API and the alert Lambdas share.
+      - name: Unit access rule tests
+        working-directory: cloud/lambda/shared
+        run: node unit-access.test.js
+
+  dashboard:
+    name: Dashboard (vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dashboard deps
+        working-directory: cloud/frontend
+        run: npm ci
+      - name: Dashboard tests
+        working-directory: cloud/frontend
+        run: npx vitest run
 
   apu-simulator:
     name: APU simulator matrix (Python)

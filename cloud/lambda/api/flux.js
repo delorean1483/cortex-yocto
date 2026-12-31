@@ -13,8 +13,10 @@ const UNITS_LOOKBACK = '-7d';
 // Only simple relative ranges ("-1h", "-7d") reach the query text.
 const RELATIVE_RANGE = /^-\d{1,4}[smhdw]$/;
 
+// A unit name as a quoted Flux string that means exactly that name. In Flux, "
+// ends a string, \ starts an escape and ${ starts an expression.
 function unitLiteral(unit) {
-  return String(unit).replace(/"/g, '');
+  return `"${String(unit).replace(/["\\]|\$(?=\{)/g, '\\$&')}"`;
 }
 
 // Most recent full snapshot: last() keeps one point per field (per series), so
@@ -25,7 +27,7 @@ function latestFlux(unit) {
   return `
     from(bucket: "telemetry")
       |> range(start: -24h)
-      |> filter(fn: (r) => r._measurement == "telemetry" and r.unit == "${unitLiteral(unit)}")
+      |> filter(fn: (r) => r._measurement == "telemetry" and r.unit == ${unitLiteral(unit)})
       |> last()
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group()
@@ -42,7 +44,7 @@ function telemetryFlux(unit, start, limit) {
   return `
     from(bucket: "telemetry")
       |> range(start: ${start})
-      |> filter(fn: (r) => r._measurement == "telemetry" and r.unit == "${unitLiteral(unit)}")
+      |> filter(fn: (r) => r._measurement == "telemetry" and r.unit == ${unitLiteral(unit)})
       |> tail(n: ${n})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group()
@@ -83,7 +85,7 @@ function seriesFlux(unit, start, every) {
   // toFloat: union() rejects a mix of int (rpm sums, counts) and float _value.
   const partial = (fn) => `from(bucket: "telemetry")
       |> range(start: ${start})
-      |> filter(fn: (r) => r._measurement == "telemetry" and r.unit == "${unitLiteral(unit)}")
+      |> filter(fn: (r) => r._measurement == "telemetry" and r.unit == ${unitLiteral(unit)})
       |> filter(fn: (r) => ${fields})
       |> aggregateWindow(every: ${every}, fn: ${fn}, createEmpty: false, timeSrc: "_start")
       |> toFloat()
@@ -102,7 +104,7 @@ function faultsFlux(unit, start, limit) {
   return `
     from(bucket: "faults")
       |> range(start: ${start})
-      |> filter(fn: (r) => r._measurement == "faults" and r.unit == "${unitLiteral(unit)}")
+      |> filter(fn: (r) => r._measurement == "faults" and r.unit == ${unitLiteral(unit)})
       |> tail(n: ${n})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group()
