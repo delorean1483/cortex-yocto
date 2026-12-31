@@ -312,8 +312,8 @@ export function latestWithLink(d) {
 const TONE_RANK = { err: 0, warn: 1, off: 2, none: 3, ok: 4 }
 
 // Array.sort comparator over { view } rows: faults first, then warnings,
-// offline, couldn't load, healthy; rows without a view yet go last. Array.sort is stable, so
-// the fleet's own order holds within a tone.
+// offline, couldn't load, healthy; rows without a view yet go last. Array.sort
+// is stable, so the fleet's own order holds within a tone.
 export function byAttention(a, b) {
   const ra = a.view ? TONE_RANK[a.view.tone] ?? 5 : 6
   const rb = b.view ? TONE_RANK[b.view.tone] ?? 5 : 6
