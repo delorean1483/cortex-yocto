@@ -192,7 +192,7 @@ async function checkUnitFleet(qc, unit, opened) {
   }
   await changeList(qc, 'units', () => units)
   if (units.find((u) => u.unit === unit)?.fleet_id !== opened) {
-    throw new Error(`The fleet of ${unit} changed, so nothing was sent.`)
+    throw Object.assign(new Error(`The fleet of ${unit} changed, so nothing was sent.`), { fleetChanged: true })
   }
 }
 

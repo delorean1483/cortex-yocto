@@ -110,19 +110,22 @@ describe('who gets the section', () => {
   })
 })
 
+const NORTH_LOSES = 'No one in North will see TRUCK-1 any more, End Users included.'
+const SOUTH_GETS = 'Fleet managers and maintenance in South will see it. '
+  + 'End Users there see it only if it is picked for them on Users.'
+
 describe('changing the fleet', () => {
   it('asks first, naming the unit, both fleets and who loses it; then moves it', async () => {
     await ask('FLEET-002')
     expect(dialog().getByText('Move TRUCK-1 to South?')).toBeTruthy()
-    expect(dialog().getByText(/People in North will no longer see TRUCK-1\./).textContent)
-      .toMatch(/End Users .*TRUCK-1.*People in South will see it\./)
+    expect(dialog().getByText(`${NORTH_LOSES} ${SOUTH_GETS}`)).toBeTruthy()
     expect(h.api.setUnitFleet).not.toHaveBeenCalled()
     await confirm()
     expect(h.api.setUnitFleet.mock.calls).toEqual([['TRUCK-1', 'FLEET-002']])
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(section().getByText('South')).toBeTruthy()
     expect(section().getByRole('status').textContent).toBe('TRUCK-1 is now in South.')
-    await settle(6000)
+    await press('Add unit')
     expect(section().queryByRole('status')).toBeNull()
   })
 
@@ -136,9 +139,7 @@ describe('changing the fleet', () => {
   it('unassigning says only admins will see it, and sends null', async () => {
     await ask('unassigned')
     expect(dialog().getByText('Unassign TRUCK-1?')).toBeTruthy()
-    const body = dialog().getByText(/People in North will no longer see TRUCK-1\./).textContent
-    expect(body).toMatch(/End Users/)
-    expect(body).toMatch(/Only admins will see it\./)
+    expect(dialog().getByText(/Only admins will see it\./).textContent).toContain(NORTH_LOSES)
     await confirm()
     expect(h.api.setUnitFleet).toHaveBeenCalledWith('TRUCK-1', null)
     expect(section().getByText('Unassigned')).toBeTruthy()
@@ -147,8 +148,7 @@ describe('changing the fleet', () => {
   it('from Unassigned nobody loses it', async () => {
     h.selected = 'TRUCK-2'
     await ask('FLEET-001')
-    expect(dialog().getByText('People in North will see it.')).toBeTruthy()
-    expect(dialog().queryByText(/no longer|End Users/)).toBeNull()
+    expect(dialog().getByText(SOUTH_GETS.replaceAll('South', 'North'))).toBeTruthy()
   })
 
   it('a failed change keeps the dialog with the message, and can be sent again', async () => {
@@ -168,7 +168,7 @@ describe('changing the fleet', () => {
     units['TRUCK-1'] = null
     await settle(31000)
     expect(dialog().getByText('Move TRUCK-1 to South?')).toBeTruthy()
-    expect(dialog().getByText(/People in North will no longer see TRUCK-1\./)).toBeTruthy()
+    expect(dialog().getByText(`${NORTH_LOSES} ${SOUTH_GETS}`)).toBeTruthy()
     expect(dialog().getByText(/fleet changed since this was opened/)).toBeTruthy()
     expect(confirmButton().disabled).toBe(true)
   })
@@ -227,6 +227,144 @@ describe('changing the fleet', () => {
     await settle()
     expect(section().queryByRole('status')).toBeNull()
     expect(section().getByText('Unassigned')).toBeTruthy()
+  })
+})
+
+describe('changing the fleet of a unit that leaves the list', () => {
+  const GONE = /TRUCK-1 is no longer in the unit list/
+  // The page has moved on to the first listed unit, but the dialog has not.
+  const stillAbout = (title) => {
+    expect(shownUnit()).toBe('TRUCK-2')
+    expect(dialog().getByText(title)).toBeTruthy()
+    expect(dialog().getByText(/No one in North will see TRUCK-1/)).toBeTruthy()
+    expect(confirmButton().disabled).toBe(true)
+  }
+
+  it('on a poll: the dialog stays and says why it is blocked', async () => {
+    await ask('FLEET-002')
+    delete units['TRUCK-1']
+    await settle(31000)
+    stillAbout('Move TRUCK-1 to South?')
+    expect(dialog().getByText(GONE)).toBeTruthy()
+  })
+
+  it('found right before sending: nothing is sent, and it says so', async () => {
+    await ask('FLEET-002')
+    delete units['TRUCK-1']
+    await confirm()
+    stillAbout('Move TRUCK-1 to South?')
+    expect(dialog().getByText(GONE)).toBeTruthy()
+    expect(h.api.setUnitFleet).not.toHaveBeenCalled()
+  })
+
+  it('after an unassign that got no answer: it was saved', async () => {
+    h.api.setUnitFleet.mockImplementationOnce(async (unit) => {
+      delete units[unit]
+      throw new Error('No answer from the server.')
+    })
+    await ask('unassigned')
+    await confirm()
+    stillAbout('Unassign TRUCK-1?')
+    expect(dialog().getByText(/The change you sent was saved/)).toBeTruthy()
+    expect(dialog().queryByText(GONE)).toBeNull()
+    expect(dialog().queryByRole('alert')).toBeNull()
+  })
+
+  it('after a move that got no answer: that is not called saved', async () => {
+    h.api.setUnitFleet.mockImplementationOnce(async (unit) => {
+      delete units[unit]
+      throw new Error('No answer from the server.')
+    })
+    await ask('FLEET-002')
+    await confirm()
+    stillAbout('Move TRUCK-1 to South?')
+    expect(dialog().getByRole('alert').textContent).toContain('No answer from the server.')
+    expect(dialog().getByText(GONE)).toBeTruthy()
+  })
+
+  it("after a refusal: the server's message stays", async () => {
+    h.api.setUnitFleet.mockImplementationOnce(async (unit) => {
+      delete units[unit]
+      return refuse('Unknown fleet', 400)()
+    })
+    await ask('FLEET-002')
+    await confirm()
+    stillAbout('Move TRUCK-1 to South?')
+    expect(dialog().getByRole('alert').textContent).toContain('Unknown fleet')
+    expect(dialog().getByText(GONE)).toBeTruthy()
+  })
+
+  it('after an unassign that worked: the message is still there and names the unit', async () => {
+    h.api.setUnitFleet.mockImplementationOnce(async (unit, id) => {
+      delete units[unit]
+      return { unit, fleet_id: id }
+    })
+    await ask('unassigned')
+    await confirm()
+    expect(shownUnit()).toBe('TRUCK-1')
+    await settle(31000)
+    expect(shownUnit()).toBe('TRUCK-2')
+    expect(section().getByRole('status').textContent).toBe('TRUCK-1 is now unassigned.')
+  })
+})
+
+describe('two fleets with the same name', () => {
+  it('the dialog and the message tell them apart by ID', async () => {
+    fleets = [NORTH, { ...SOUTH, name: 'North' }]
+    await ask('FLEET-002')
+    expect(dialog().getByText('Move TRUCK-1 to North (FLEET-002)?')).toBeTruthy()
+    const body = dialog().getByText(/No one in North \(FLEET-001\) will see TRUCK-1/).textContent
+    expect(body).toContain('maintenance in North (FLEET-002) will see it.')
+    await confirm()
+    expect(section().getByRole('status').textContent).toBe('TRUCK-1 is now in North (FLEET-002).')
+  })
+})
+
+describe('focus when a form closes', () => {
+  const focused = () => document.activeElement
+
+  it.each(['Add unit', 'Create fleet'])('%s: cancel returns it to the button', async (name) => {
+    await open()
+    await press(name)
+    expect(focused().tagName).toBe('INPUT')
+    await press('Cancel')
+    expect(focused()).toBe(button(name))
+  })
+
+  it('so does a save', async () => {
+    await open()
+    await press('Add unit')
+    type('Unit name', 'TRUCK-9')
+    type('Fleet', 'FLEET-002')
+    await press('Add')
+    expect(focused()).toBe(button('Add unit'))
+  })
+
+  it('goes to the heading when the button cannot be used any more', async () => {
+    h.api.setUnitFleet.mockImplementationOnce(async () => { fleets = []; return refuse('Unknown fleet', 400)() })
+    await open()
+    await press('Add unit')
+    type('Unit name', 'TRUCK-9')
+    type('Fleet', 'FLEET-002')
+    await press('Add')
+    await press('Cancel')
+    expect(button('Add unit').disabled).toBe(true)
+    expect(focused()).toBe(section().getByRole('heading', { name: 'Fleet' }))
+  })
+
+  it('is left alone when it is already somewhere else', async () => {
+    const answer = later()
+    h.api.setUnitFleet.mockImplementationOnce(() => answer.promise)
+    await open()
+    await press('Add unit')
+    type('Unit name', 'TRUCK-9')
+    type('Fleet', 'FLEET-002')
+    await press('Add')
+    act(() => screen.getByLabelText('Unit').focus())
+    answer.resolve({ unit: 'TRUCK-9', fleet_id: 'FLEET-002' })
+    await settle()
+    expect(shownUnit()).toBe('TRUCK-9')
+    expect(focused()).toBe(screen.getByLabelText('Unit'))
   })
 })
 
