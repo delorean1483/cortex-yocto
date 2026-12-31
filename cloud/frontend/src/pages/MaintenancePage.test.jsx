@@ -46,8 +46,8 @@ describe('MaintenancePage', () => {
   it('lists records with type, technician and notes', async () => {
     state.records = [{ id: 'r1', ts: Date.now(), type: 'oil_change', technician: 'R. Holt', notes: 'Changed oil and filter' }]
     render()
-    expect(await screen.findByText('Oil change')).toBeTruthy()
-    expect(screen.getByText('R. Holt')).toBeTruthy()
+    expect(await screen.findByText('R. Holt')).toBeTruthy()
+    expect(within(screen.getByRole('table')).getByText('Oil change')).toBeTruthy()
     expect(screen.getByText('Changed oil and filter')).toBeTruthy()
     expect(screen.getAllByRole('button', { name: /Add record/ })).toHaveLength(1)
   })

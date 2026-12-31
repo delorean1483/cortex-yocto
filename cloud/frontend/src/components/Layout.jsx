@@ -212,20 +212,25 @@ export default function Layout({ children }) {
               {theme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
             </button>
             {canPreview && (
-              <label style={{ display: 'inline-flex', flex: '0 1 auto', minWidth: 0, alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 14, color: 'var(--color-text-secondary)' }}>
-                {!phone && <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em', border: '1px solid var(--color-border-secondary)', borderRadius: 4, padding: '1px 5px' }}>DEMO</span>}
-                <select
-                  value={role}
-                  onChange={e => setRole(e.target.value)}
-                  aria-label="Preview as role"
-                  style={{ fontSize: 14, minHeight: 36, width: 'auto', fieldSizing: 'content', minWidth: 0, maxWidth: '100%', border: 'none', background: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer' }}
-                >
-                  <option value="admin">Preview as Admin</option>
-                  <option value="fm">Preview as Fleet Manager</option>
-                  <option value="maint">Preview as Maintenance</option>
-                  <option value="eu">Preview as End User</option>
-                </select>
-              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flex: '0 1 auto', minWidth: 0 }}>
+                <label style={{ display: 'inline-flex', maxWidth: '100%', minWidth: 0, alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 14, color: 'var(--color-text-secondary)' }}>
+                  {!phone && <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em', border: '1px solid var(--color-border-secondary)', borderRadius: 4, padding: '1px 5px' }}>DEMO</span>}
+                  <select
+                    value={role}
+                    onChange={e => setRole(e.target.value)}
+                    aria-label="Preview as role"
+                    aria-describedby="preview-note"
+                    style={{ fontSize: 14, minHeight: 36, width: 'auto', fieldSizing: 'content', minWidth: 0, maxWidth: '100%', border: 'none', background: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer' }}
+                  >
+                    <option value="admin">Preview as Admin</option>
+                    <option value="fm">Preview as Fleet Manager</option>
+                    <option value="maint">Preview as Maintenance</option>
+                    <option value="eu">Preview as End User</option>
+                  </select>
+                </label>
+                {/* phone: wraps to the picker's width, so the title keeps its room */}
+                <span id="preview-note" style={{ ...(phone && { width: 0, minWidth: '100%' }), fontSize: 12, textAlign: 'right', color: 'var(--color-text-tertiary)' }}>Preview changes menus, not data.</span>
+              </div>
             )}
           </div>
         </div>

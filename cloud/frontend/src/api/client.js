@@ -2,8 +2,12 @@ import { mockApi } from './mock.js'
 
 const BASE = import.meta.env.VITE_API_URL || 'https://tphro82ot9.execute-api.us-east-1.amazonaws.com'
 
-let _token = null
-let _refreshToken = null
+// The signed-in session: { token, refreshToken, refreshing }. Signing in and
+// signing out replace the object. A request keeps the one it started in, and
+// once that is no longer this one it may neither act nor return an answer.
+// `refreshing` is the token refresh in progress, shared by the session's
+// requests.
+let _session = {}
 let _onRefresh = null
 
 // AuthContext listens so a refreshed token's role reaches the UI without a
@@ -12,63 +16,177 @@ export function onTokenRefresh(fn) {
   _onRefresh = fn
 }
 
+// With a refresh token this starts a new session; without, the current one
+// gets another token.
 export function setTokens(token, refreshToken) {
-  _token = token
   if (refreshToken) {
-    _refreshToken = refreshToken
+    _session = { token, refreshToken }
     localStorage.setItem('eco_rt', refreshToken)
+  } else {
+    _session.token = token
   }
 }
 
 export function loadRefreshToken() {
-  _refreshToken = localStorage.getItem('eco_rt')
-  return _refreshToken
+  _session.refreshToken = localStorage.getItem('eco_rt')
+  return _session.refreshToken
 }
 
 export function clearTokens() {
-  _token = null
-  _refreshToken = null
+  _session = {}
   localStorage.removeItem('eco_rt')
   localStorage.removeItem('eco_user')
 }
 
-async function tryRefresh() {
-  if (!_refreshToken) throw new Error('no refresh token')
+// How long a request may take in all: its token refresh and reading the answer
+// included.
+export const REQUEST_LIMIT_MS = 20000
+
+const NO_ANSWER = 'No answer from the server.'
+const TOO_LONG = 'The server took too long to answer.'
+const OFFLINE = "You're offline. Check your internet connection and try again."
+const NOT_RENEWED = "Couldn't renew your sign-in. Check your connection and try again."
+const SESSION_CHANGED = 'The sign-in changed before the server answered.'
+const MAYBE_SENT = 'It may or may not have been sent. Check before trying again.'
+
+const offline = () => navigator.onLine === false
+
+// Runs `request(signal)` for at most the limit, then cancels it and rejects.
+async function withLimit(request) {
+  const ctl = new AbortController()
+  let timer
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error(TOO_LONG), { timedOut: true }))
+      ctl.abort()
+    }, REQUEST_LIMIT_MS)
+  })
+  try {
+    return await Promise.race([request(ctl.signal), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// Called after every wait, before acting on what it brought: throws once the
+// request has been given up or its session is over.
+function checkCurrent(session, signal) {
+  if (signal.aborted) throw new Error('Given up')
+  if (session !== _session) throw new Error(SESSION_CHANGED)
+}
+
+// Gives the session a new token. The refresh has its own limit, so a request
+// that gives up doesn't end it for the others.
+function renew(session) {
+  if (!session.refreshing) {
+    session.refreshing = withLimit((signal) => refresh(session, signal))
+      .finally(() => { session.refreshing = null })
+  }
+  return session.refreshing
+}
+
+// Only the endpoint's 401, or having no refresh token, ends the session.
+async function refresh(session, signal) {
+  if (!session.refreshToken) expire()
   const res = await fetch(`${BASE}/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh_token: _refreshToken }),
+    body: JSON.stringify({ refresh_token: session.refreshToken }),
+    signal,
   })
-  if (!res.ok) throw new Error('refresh failed')
-  const data = await res.json()
-  _token = data.token
-  if (_onRefresh) _onRefresh(data.token)
+  checkCurrent(session, signal)
+  if (res.status === 401) expire()
+  if (!res.ok) throw new Error(NOT_RENEWED)
+  const { token } = await res.json()
+  checkCurrent(session, signal)
+  if (!token) throw new Error(NOT_RENEWED)
+  session.token = token
+  if (_onRefresh) _onRefresh(token)
 }
 
-export async function apiFetch(path, options = {}) {
+function expire() {
+  clearTokens()
+  window.location.replace('/login')
+  throw Object.assign(new Error('Session expired'), { expired: true })
+}
+
+// Sends `call` once. `call.unsure` is whether the change may have been made
+// without an answer to say so.
+async function send(call, signal) {
+  const { path, options, session } = call
   const headers = { 'Content-Type': 'application/json', ...options.headers }
-  if (_token) headers['Authorization'] = `Bearer ${_token}`
+  if (session.token) headers['Authorization'] = `Bearer ${session.token}`
 
-  let res = await fetch(`${BASE}${path}`, { ...options, headers })
+  const wasOffline = offline()
+  call.unsure = call.write
+  let res
+  try {
+    res = await fetch(`${BASE}${path}`, { ...options, headers, signal })
+  } catch (e) {
+    if (!wasOffline) throw e
+    call.unsure = false
+    throw new Error(OFFLINE)
+  }
+  if (res.status >= 400 && res.status < 500) call.unsure = false   // refused
+  checkCurrent(session, signal)
+  return res
+}
 
-  if (res.status === 401 && _refreshToken) {
+async function request(call, signal) {
+  let res = await send(call, signal)
+
+  // A 401 from /auth/ is about what was typed, not about the session.
+  if (res.status === 401 && !call.auth) {
     try {
-      await tryRefresh()
-      headers['Authorization'] = `Bearer ${_token}`
-      res = await fetch(`${BASE}${path}`, { ...options, headers })
-    } catch {
-      clearTokens()
-      window.location.replace('/login')
-      throw new Error('Session expired')
+      await renew(call.session)
+    } catch (e) {
+      throw e.expired || e.timedOut ? e : new Error(NOT_RENEWED)
     }
+    checkCurrent(call.session, signal)
+    res = await send(call, signal)
   }
 
+  // The server's message and status, so a page can show them. A write that
+  // failed with 500 or more may have been made before it failed.
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || `HTTP ${res.status}`)
+    call.status = res.status
+    const data = await res.json().catch(() => null)
+    throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { serverText: data?.error })
   }
 
   return res.json()
+}
+
+const asSentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`)
+
+// The error to show for `e`, which ended `call`: with the `status` of a failed
+// answer, and `unsure` if a change was sent and may have been made.
+function explain(e, call) {
+  if (e.expired) return e
+  const { status, unsure } = call
+  let message = e.message
+  if (e.timedOut) message = unsure ? NO_ANSWER : TOO_LONG
+  else if (call.session !== _session) message = SESSION_CHANGED
+  else if (unsure && e.serverText) message = asSentence(e.serverText)
+  else if (unsure) message = offline() && !status ? "You're offline." : NO_ANSWER
+  else if (offline() && !status) message = OFFLINE
+  if (unsure) message += ` ${MAYBE_SENT}`
+  return Object.assign(new Error(message, { cause: e }), status && { status }, unsure && { unsure })
+}
+
+export async function apiFetch(path, options = {}) {
+  // Signing in and password resets (/auth/) change no unit, so they don't count
+  // as writes.
+  const auth = path.startsWith('/auth/')
+  const write = (options.method || 'GET') !== 'GET' && !auth
+  const call = { path, options, auth, write, session: _session, unsure: false }
+  try {
+    const data = await withLimit((signal) => request(call, signal))
+    if (call.session !== _session) throw new Error(SESSION_CHANGED)
+    return data
+  } catch (e) {
+    throw explain(e, call)
+  }
 }
 
 export const realApi = {
@@ -114,6 +232,17 @@ export const realApi = {
 
   addMaintenance: (record) =>
     apiFetch('/fleet/maintenance', { method: 'POST', body: JSON.stringify(record) }),
+
+  listFleets: () => apiFetch('/fleet/fleets'),
+
+  createFleet: ({ fleet_id, name }) =>
+    apiFetch('/fleet/fleets', { method: 'POST', body: JSON.stringify({ fleet_id, name }) }),
+
+  // fleetId null unassigns the unit.
+  setUnitFleet: (unit, fleetId) =>
+    apiFetch(`/fleet/units/${encodeURIComponent(unit)}/fleet`, {
+      method: 'PUT', body: JSON.stringify({ fleet_id: fleetId }),
+    }),
 
   listUsers: () => apiFetch('/fleet/users'),
 

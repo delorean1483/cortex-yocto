@@ -3,7 +3,8 @@ import { unitStatus, statusDotClass, isStale, heaterStateLabel, fmt,
   heaterExt, heaterPhaseLabel, heaterTypeLabel,
          heaterFlags, diagOutputs, connLabel, otaStatusView,
          chronological, ageText, modeLabel, unitView, byAttention, apuSilent, latestWithLink,
-         activeFaults, faultInfo, reportView, userStatusView, assignableRoles, rangeLabel, shortWhen, faultStateView, toneCounts, filterRows, fleetFaultRows, severityCounts, reportRangeText } from './contract.js'
+         activeFaults, faultInfo, reportView, userStatusView, assignableRoles, rangeLabel, shortWhen, faultStateView, toneCounts, filterRows, fleetFaultRows, severityCounts, reportRangeText,
+         fleetLabel, fleetFullName, fleetNamer, noUnitsText, latestFailed, unitRowView } from './contract.js'
 
 describe('otaStatusView', () => {
   it('hidden when idle/empty/null', () => {
@@ -208,9 +209,15 @@ describe('unitView', () => {
   const base = { ts: NOW - 6000, error: 'none', error_n: 0, batt_v: 13.2, oil_ok: true,
     mode: 'off', control_status: 'off', engine_status: 'off', rpm: 0 }
 
-  it('no telemetry -> off / No data', () => {
-    const v = unitView(undefined, NOW)
-    expect(v.tone).toBe('off'); expect(v.status).toBe('No data'); expect(v.attention).toBe(false)
+  it('never reported -> Offline, in Needs attention', () => {
+    for (const tele of [null, undefined]) {
+      expect(unitView(tele, NOW)).toEqual({ tone: 'off', status: 'Offline', headline: 'No recent data',
+        seen: '—', stale: true, attention: true })
+    }
+  })
+  it('only an old APU link and no telemetry -> Offline / No recent data', () => {
+    const link = { apu: 'down', since: null, heartbeat_ts: NOW - 5 * 60000 }
+    expect(unitView({ link }, NOW)).toMatchObject({ tone: 'off', status: 'Offline', headline: 'No recent data' })
   })
   it('healthy and idle -> ok / Standby', () => {
     const v = unitView(base, NOW)
@@ -307,7 +314,54 @@ describe('latestWithLink', () => {
   })
 })
 
+describe('naming a fleet', () => {
+  const fleets = [{ fleet_id: 'F-1', name: 'North' }, { fleet_id: 'F-2', name: 'South' }, { fleet_id: 'F-3', name: 'North' }]
+  it('fleetFullName: name and ID, of a fleet or of a row in one', () => {
+    expect(fleetFullName(fleets[0])).toBe('North (F-1)')
+    expect(fleetFullName({ unit: 'A', fleet_id: 'F-1', fleet_name: 'North' })).toBe('North (F-1)')
+    expect(fleetFullName({ fleet_id: 'F-1', name: null })).toBe('F-1')
+  })
+  it('fleetNamer: the ID too only for a name that several fleets have', () => {
+    const name = fleetNamer(fleets)
+    expect(fleets.map(name)).toEqual(['North (F-1)', 'South', 'North (F-3)'])
+    expect(name({ fleet_id: 'F-9', fleet_name: null })).toBe('F-9')
+    expect(name({ fleet_id: null, fleet_name: null })).toBeNull()
+    expect(name(undefined)).toBeNull()
+  })
+  it('fleetNamer: rows alone tell too, and one fleet in many rows is one', () => {
+    const rows = [{ fleet_id: 'F-1', fleet_name: 'North' }, { fleet_id: 'F-1', fleet_name: 'North' }, { fleet_id: null, fleet_name: null }]
+    expect(fleetNamer(rows)(rows[0])).toBe('North')
+    expect(fleetNamer([...rows, { fleet_id: 'F-3', fleet_name: 'North' }])(rows[0])).toBe('North (F-1)')
+  })
+  it('fleetNamer: a fleet that is not known yet is compared as well', () => {
+    expect(fleetNamer(fleets)({ fleet_id: 'F-4', name: 'South' })).toBe('South (F-4)')
+  })
+})
+
+describe('unitRowView', () => {
+  const now = Date.now()
+  it('without an answer there is no view, and after a failure one that is not Offline', () => {
+    expect(unitRowView(undefined, false, now)).toBeUndefined()
+    expect(unitRowView(undefined, true, now)).toMatchObject({ tone: 'none', status: "Couldn't load", attention: false })
+  })
+  it('an answer keeps its own view, failed poll or not', () => {
+    for (const tele of [null, { ts: now, error_n: 0 }, { ts: now - 3600000, error_n: 0 }]) {
+      expect(unitRowView(tele, true, now)).toEqual(unitView(tele, now))
+    }
+  })
+  it('a query has failed until it has data, also while it is tried again', () => {
+    expect(latestFailed({ data: undefined, isError: false, errorUpdateCount: 0 })).toBe(false)
+    expect(latestFailed({ data: undefined, isError: true, errorUpdateCount: 1 })).toBe(true)
+    expect(latestFailed({ data: undefined, isError: false, errorUpdateCount: 1 })).toBe(true)
+    expect(latestFailed({ data: null, isError: true, errorUpdateCount: 2 })).toBe(false)
+  })
+})
+
 describe('byAttention', () => {
+  it('puts a unit that could not be loaded after offline and before healthy', () => {
+    const tones = ['ok', 'none', 'off', 'err'].map((tone) => ({ view: { tone } }))
+    expect(tones.sort(byAttention).map((r) => r.view.tone)).toEqual(['err', 'off', 'none', 'ok'])
+  })
   it('orders fault, warning, offline, then healthy; stable within a tone', () => {
     const rows = [
       { id: 'a', view: { tone: 'ok' } }, { id: 'b', view: { tone: 'off' } },
@@ -520,6 +574,11 @@ describe('toneCounts / filterRows', () => {
   it('matches fleet_id', () => {
     expect(filterRows(rows, { tone: null, q: 'fleet-001' }).map(r => r.u.unit)).toEqual(['TRUCK-002'])
   })
+  it('matches fleet_name', () => {
+    const named = [{ u: { unit: 'T-1', fleet_id: 'FLEET-001', fleet_name: 'Northbound Freight' } },
+      { u: { unit: 'T-2', fleet_id: null, fleet_name: null } }]
+    expect(filterRows(named, { tone: null, q: 'northbound' }).map(r => r.u.unit)).toEqual(['T-1'])
+  })
 })
 
 describe('fleetFaultRows', () => {
@@ -595,5 +654,30 @@ describe('boardView', () => {
     expect(boardView(null)).toBeNull()
     expect(boardView({})).toBeNull()
     expect(boardView({ board: 'r1', name_source: 'eeprom' })).toBeNull()
+  })
+})
+
+describe('fleetLabel', () => {
+  it('is the name, else the id, else null', () => {
+    expect(fleetLabel({ fleet_id: 'FLEET-001', fleet_name: 'Northbound Freight' })).toBe('Northbound Freight')
+    expect(fleetLabel({ fleet_id: 'FLEET-001', fleet_name: null })).toBe('FLEET-001')
+    expect(fleetLabel({ fleet_id: null, fleet_name: null })).toBeNull()
+    expect(fleetLabel(undefined)).toBeNull()
+  })
+})
+
+describe('noUnitsText', () => {
+  it('tells an end user to ask their fleet manager', () => {
+    expect(noUnitsText('eu')).toBe('No APU is assigned to you yet. Ask your fleet manager.')
+  })
+  it('tells a fleet manager and maintenance the fleet is empty', () => {
+    expect(noUnitsText('fm')).toBe('No APUs in this fleet yet.')
+    expect(noUnitsText('maint')).toBe('No APUs in this fleet yet.')
+  })
+  it('tells an admin how units show up', () => {
+    expect(noUnitsText('admin')).toBe('No units found. Fleet data appears once a device connects to IoT Core and sends telemetry.')
+  })
+  it('treats an unknown role as an end user, as the API does', () => {
+    expect(noUnitsText(undefined)).toBe(noUnitsText('eu'))
   })
 })

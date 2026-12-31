@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 
 const mutate = vi.fn()
 vi.mock('../../data/hooks.js', () => ({
@@ -16,6 +16,21 @@ const OFF = {
   heater_exchanger: 0, heater_fan_rpm: 0, heater_pump_hz: 0, heater_supply_v: 0,
   heater_state_seconds: 0, heater_valid_frames: 0, heater_checksum_failures: 0, heater_transport_errors: 0,
 }
+
+describe('HeaterTab with no telemetry', () => {
+  it('waits for the first answer', () => {
+    render(<HeaterTab tele={undefined} unit="APU-1" isDemo={false} />)
+    expect(screen.getByText('Waiting for telemetry…')).toBeTruthy()
+  })
+  it.each([
+    ['never reported', null], ['only an APU link', { link: { apu: 'ok', heartbeat_ts: Date.now() } }],
+  ])('%s: says there is no recent data, not that there is no heater', (_name, tele) => {
+    render(<HeaterTab tele={tele} unit="APU-1" isDemo={false} />)
+    expect(screen.getByText(/^No recent data\b/)).toBeTruthy()
+    expect(screen.queryByText(/Waiting/)).toBeNull()
+    expect(screen.queryByText(/No heater detected/)).toBeNull()
+  })
+})
 
 describe('HeaterTab control', () => {
   it('turns the heater on with confirm', () => {
@@ -62,5 +77,30 @@ describe('HeaterTab control', () => {
   it('disables controls for demo units', () => {
     render(<HeaterTab tele={OFF} unit="APU-DEMO-01" isDemo={true} />)
     expect(screen.getByRole('button', { name: 'Turn on' }).disabled).toBe(true)
+  })
+})
+
+describe('HeaterTab when the heater is no longer reported', () => {
+  it.each([['no heater', { ...OFF, heater_present: false }], ['no telemetry', null]])(
+    '%s: an open dialog is dropped and does not come back', (_name, tele) => {
+      const { rerender } = render(<HeaterTab tele={OFF} unit="APU-1" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+      rerender(<HeaterTab tele={tele} unit="APU-1" />)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      rerender(<HeaterTab tele={OFF} unit="APU-1" />)
+      expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+  it('a request that ends after that does not close a newer dialog', () => {
+    mutate.mockClear()
+    const { rerender } = render(<HeaterTab tele={OFF} unit="APU-1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    rerender(<HeaterTab tele={null} unit="APU-1" />)
+    rerender(<HeaterTab tele={OFF} unit="APU-1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }))
+    act(() => mutate.mock.calls[0][1].onSettled())
+    expect(screen.getByText('Set heater level')).toBeTruthy()
   })
 })

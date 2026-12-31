@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import {
   IconAlertTriangle, IconAlertCircle, IconCircleCheck, IconWifiOff,
   IconBattery2, IconTemperature, IconGauge, IconFlame,
@@ -10,7 +9,10 @@ import {
 import { useCommand, useShadow } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
+import { useConfirm } from '../../components/useConfirm.js'
 import ApuControls from './ApuControls.jsx'
+import { heaterBlock } from './gates.js'
+import NoTelemetry from './NoTelemetry.jsx'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
 const TONE_TEXT = { err: 'var(--err)', warn: 'var(--warn)' }
@@ -25,9 +27,12 @@ function bannerCopy(tele, view) {
   const running = engineRunning(tele)
   const engine = `engine ${running ? `running at ${rpmText(tele.rpm)}` : 'off'} · cabin ${fmt.tempF(tele.cabin_temp_f)}`
   const context = `Mode ${modeLabel(tele).toLowerCase()} · ${engine}`
-  if (view.status === 'No data') return { title: 'No data yet', sub: 'This unit has not reported telemetry.', tab: null }
+  // No ts: only the APU-link report, so there are no values to speak of.
+  const empty = tele.ts == null
   if (view.status === 'No APU data') return { title: view.headline,
-    sub: 'The unit is online but its APU controller is not answering. Values below are the last ones received. Check the APU controller’s power and its cable to the unit.',
+    sub: `The unit is online but its APU controller is not answering. ${empty ? '' : 'Values below are the last ones received. '}Check the APU controller’s power and its cable to the unit.`,
+    tab: ['history', 'View history'] }
+  if (empty) return { title: view.headline, sub: 'No telemetry has been received from this unit recently.',
     tab: ['history', 'View history'] }
   if (view.stale) return { title: 'Offline: not reporting', sub: 'Values below are the last ones received.', tab: ['history', 'View history'] }
   if (view.tone === 'err') return { title: view.headline, sub: context, tab: ['history', 'View fault history'] }
@@ -62,40 +67,40 @@ function Group({ id, title, Icon, badge, children }) {
   )
 }
 
-function HeaterToggle({ tele, unit, isDemo, offline }) {
+// Mounted with or without a heater, so a running request keeps its dialog.
+function HeaterToggle({ tele, unit, isDemo }) {
   const command = useCommand()
-  const { allowed, reason } = useCan('heater')
-  const [confirm, setConfirm] = useState(false)
+  const can = useCan('heater')
+  const present = !!tele.heater_present
+  const confirm = useConfirm(command, present)
+  const asked = confirm.asked // { unit, on } as when it opened; `on` is what to switch to
   const ext = heaterExt(tele)
-  const fault = ext && !!tele.heater_fault
   const on = ext ? !['off', 'fault', 'detecting'].includes(tele.heater_phase) : tele.heater_state !== 'off'
-  // Same offline rule as the APU starts: never queue an ignition. A latched
-  // coprocessor fault must be cleared (Heater tab) before a start.
-  const disabled = !allowed || isDemo || (!on && (offline || fault))
-  const title = !allowed ? reason : isDemo ? 'Demo units cannot be controlled.'
-    : (fault && !on) ? 'Clear the heater fault (Heater tab) before starting.' : undefined
+  const block = (start) => heaterBlock({ tele, can, isDemo, start })
 
   return (
     <>
-      <button className="btn btn-lg" disabled={disabled} title={title} onClick={() => setConfirm(true)}>
-        {on ? 'Turn heater off' : 'Turn heater on'}
-      </button>
+      {present && (
+        <button className="btn btn-lg" disabled={!!block(!on)} title={block(!on) || undefined} onClick={() => confirm.ask({ unit, on: !on })}>
+          {on ? 'Turn heater off' : 'Turn heater on'}
+        </button>
+      )}
       <ConfirmDialog
-        open={confirm}
-        title={on ? 'Turn heater OFF' : 'Turn heater ON'}
-        body={`${on ? 'Stop' : 'Start'} the diesel heater on ${unit}?`}
+        {...confirm.dialog}
+        title={asked?.on ? 'Turn heater ON' : 'Turn heater OFF'}
+        body={`${asked?.on ? 'Start' : 'Stop'} the diesel heater on ${asked?.unit}?`}
         confirmLabel="Send"
-        pending={command.isPending}
-        onConfirm={() => command.mutate({ unit, body: { heater: { on: on ? 0 : 1 } } }, { onSettled: () => setConfirm(false) })}
-        onCancel={() => setConfirm(false)}
+        confirmDisabled={asked && block(asked.on)}
+        onConfirm={() => confirm.send({ unit: asked.unit, body: { heater: { on: asked.on ? 1 : 0 } } })}
       />
     </>
   )
 }
 
-export default function OverviewTab({ tele, unit, isDemo, onOpenTab }) {
+export default function OverviewTab({ tele: latest, unit, isDemo, onOpenTab }) {
   const { data: shadow } = useShadow(unit)
-  if (!tele) return <div className="notice">Waiting for telemetry…</div>
+  if (latest === undefined) return <NoTelemetry pending />
+  const tele = latest ?? {}   // a unit that never reported: no values
 
   const view = unitView(tele)
   const net = networkView(shadow?.reported?.network, shadow?.reported?.firmware_version)
@@ -122,7 +127,7 @@ export default function OverviewTab({ tele, unit, isDemo, onOpenTab }) {
         <div className="ov-groups">
           <Group id="g-power" title="Power" Icon={IconBattery2}>
             <Row label="Battery" color={lowBatt ? 'var(--warn)' : undefined}>{fmt.volts(tele.batt_v)}</Row>
-            <Row label="Ignition">{tele.ignition ? 'On' : 'Off'}</Row>
+            <Row label="Ignition">{tele.ignition == null ? '—' : tele.ignition ? 'On' : 'Off'}</Row>
             <Row label="Mode">{modeLabel(tele)}</Row>
           </Group>
           <Group id="g-climate" title="Climate" Icon={IconTemperature}>
@@ -158,7 +163,7 @@ export default function OverviewTab({ tele, unit, isDemo, onOpenTab }) {
           <section className="group" aria-labelledby="g-actions">
             <h3 id="g-actions" className="group-hd" style={{ margin: 0 }}>Quick actions</h3>
             <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={view.stale} stacked
-              extra={heater ? <HeaterToggle tele={tele} unit={unit} isDemo={isDemo} offline={view.stale} /> : null} />
+              extra={<HeaterToggle tele={tele} unit={unit} isDemo={isDemo} />} />
           </section>
           <Group id="g-info" title="Unit info">
             <Row label="Machine hours" sm>{fmt.hours(tele.machine_hrs)}</Row>

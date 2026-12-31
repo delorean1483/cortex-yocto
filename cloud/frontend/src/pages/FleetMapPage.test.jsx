@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 const state = vi.hoisted(() => ({
   role: 'admin',
+  units: [],
   locations: [],
   setMutate: null,
   clearMutate: null,
@@ -13,14 +14,14 @@ const state = vi.hoisted(() => ({
 vi.mock('../contexts/AuthContext.jsx', () => ({ useAuth: () => ({ role: state.role }) }))
 
 vi.mock('../data/hooks.js', () => ({
-  useUnits: () => ({ data: [{ unit: 'TRUCK-001', demo: false }, { unit: 'APU-DEMO-01', demo: true }], isLoading: false }),
+  useUnits: () => ({ data: state.units, isLoading: false }),
   useLocations: () => ({ data: state.locations, isLoading: false, error: null, refetch: vi.fn() }),
   useFleetLatest: () => ({
     byUnit: {
       'TRUCK-001': { ts: Date.now(), error_n: 0, error: 'none', batt_v: 12.6, oil_ok: true, mode: 'off', control_status: 'off', engine_status: 'off', rpm: 0 },
       'APU-DEMO-01': { ts: Date.now(), error_n: 1, error: 'Low oil pressure', batt_v: 13, oil_ok: false, mode: 'off', control_status: 'off', engine_status: 'off', rpm: 0 },
     },
-    pending: {},
+    failed: {},
   }),
   useSetLocation: () => ({ mutate: state.setMutate, isPending: false }),
   useClearLocation: () => ({ mutate: state.clearMutate, isPending: false }),
@@ -48,6 +49,7 @@ const renderPage = () => render(<MemoryRouter><FleetMapPage /></MemoryRouter>)
 describe('FleetMapPage', () => {
   beforeEach(() => {
     state.role = 'admin'
+    state.units = [{ unit: 'TRUCK-001', demo: false }, { unit: 'APU-DEMO-01', demo: true }]
     state.locations = [DEMO_LOC]
     state.setMutate = vi.fn()
     state.clearMutate = vi.fn()
@@ -165,12 +167,12 @@ describe('FleetMapPage', () => {
     expect(state.clearMutate.mock.calls[0][0]).toBe('OLD-UNIT-9')
   })
 
-  it('read-only roles see unlisted locations but cannot remove them', () => {
-    state.role = 'eu'
+  it.each(['fm', 'maint', 'eu'])('%s does not see unlisted locations', (role) => {
+    state.role = role
     state.locations = [{ unit: 'OLD-UNIT-9', lat: 30, lon: -90, label: null, source: 'assigned' }]
     renderPage()
-    const sec = screen.getByRole('region', { name: 'Not in the unit list' })
-    expect(within(sec).queryByRole('button', { name: /Remove location/ })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Not in the unit list' })).toBeNull()
+    expect(screen.queryByText('OLD-UNIT-9')).toBeNull()
   })
 
   it('clicking the map fills the coordinates', () => {
@@ -201,6 +203,16 @@ describe('FleetMapPage', () => {
     expect(state.clearMutate.mock.calls[0][0]).toBe('TRUCK-001')
   })
 
+  it('an open removal cannot be sent without permission', () => {
+    state.locations = [{ unit: 'TRUCK-001', lat: 33, lon: -97, label: null, source: 'assigned' }]
+    const { rerender } = renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove location for TRUCK-001' }))
+    state.role = 'eu'
+    rerender(<MemoryRouter><FleetMapPage /></MemoryRouter>)
+    expect(screen.getByRole('button', { name: 'Remove' }).disabled).toBe(true)
+    expect(within(screen.getByRole('dialog')).getByText("Your role (eu) can't perform this action.")).toBeTruthy()
+  })
+
   it('demo units never get edit controls, even for admins', () => {
     renderPage()
     expect(screen.getByRole('button', { name: 'Set location for TRUCK-001' })).toBeTruthy()
@@ -214,5 +226,86 @@ describe('FleetMapPage', () => {
       expect(screen.queryAllByRole('button', { name: /Set location for|Remove location for/ })).toHaveLength(0)
       unmount()
     }
+  })
+
+  describe('a result that comes after its form was left', () => {
+    const at = (unit) => ({ unit, lat: 1, lon: 2, label: null, source: 'assigned' })
+    beforeEach(() => { state.units = [{ unit: 'T-1', demo: false }, { unit: 'T-2', demo: false }] })
+    // Saves T-1, cancels its form while that runs, then opens `next`'s form.
+    const saveThenOpen = (next) => {
+      state.locations = []
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Set location for T-1' }))
+      fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '1' } })
+      fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '2' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save location' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(screen.getByRole('button', { name: `Set location for ${next}` }))
+      return state.setMutate.mock.calls[0][1]
+    }
+
+    it.each(['T-2', 'T-1'])('a save error does not show in the form opened since (%s)', (next) => {
+      const { onError } = saveThenOpen(next)
+      act(() => onError(new Error('late failure')))
+      expect(screen.getByRole('heading', { name: `Place ${next}` })).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByRole('status').textContent).toMatch(/^Couldn't save T-1's location: late failure/)
+    })
+
+    it.each(['T-2', 'T-1'])('a save does not close the form opened since (%s), or move the map', (next) => {
+      const { onSuccess } = saveThenOpen(next)
+      act(() => onSuccess({ unit_synced: true }))
+      expect(screen.getByRole('heading', { name: `Place ${next}` })).toBeTruthy()
+      expect(state.mapProps.focus).toBeNull()
+    })
+
+    it('a save still says, by name, that it did not reach the unit', () => {
+      const { onSuccess } = saveThenOpen('T-2')
+      act(() => onSuccess({ unit_synced: false }))
+      expect(screen.getByRole('status').textContent).toMatch(/^T-1's location is saved, but/)
+    })
+
+    it('a save pans to the position saved, which the list may not have yet', () => {
+      state.locations = []
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Set location for T-1' }))
+      fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '1' } })
+      fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '2' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save location' }))
+      act(() => state.setMutate.mock.calls[0][1].onSuccess({ unit_synced: true }))
+      expect(state.mapProps.focus).toMatchObject({ unit: 'T-1', at: { lat: 1, lon: 2 } })
+    })
+
+    it('an error shows in its own form', () => {
+      state.setMutate = vi.fn((_v, opts) => opts.onError(new Error('refused')))
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Set location for T-1' }))
+      fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '1' } })
+      fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '2' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save location' }))
+      expect(screen.getByRole('alert').textContent).toBe('refused')
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it("a removal does not close another unit's confirmation", () => {
+      state.locations = [at('T-1'), at('T-2')]
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove location for T-1' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Remove location for T-2' }))
+      act(() => state.clearMutate.mock.calls[0][1].onSettled())
+      expect(screen.getByText('Remove location for T-2?')).toBeTruthy()
+    })
+
+    it('an open removal keeps its text when the unit list changes', () => {
+      state.locations = [at('T-1')]
+      const { rerender } = renderPage()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove location for T-1' }))
+      const text = screen.getByRole('dialog').textContent
+      state.units = [{ unit: 'T-2', demo: false }]
+      rerender(<MemoryRouter><FleetMapPage /></MemoryRouter>)
+      expect(screen.getByRole('dialog').textContent).toBe(text)
+    })
   })
 })

@@ -50,4 +50,19 @@ describe('FleetMap', () => {
     expect(html).toContain('map-pin-label')
     expect(html).toContain('APU-DEMO-03 · Fault')
   })
+
+  it('a pin without a known status has its own mark, not the Offline one', () => {
+    const pins = [{ unit: 'A', lat: 1, lon: 2, tone: 'none', status: "Couldn't load", headline: '', source: 'assigned' }]
+    render(<FleetMap pins={pins} selected={null} placing={null} onPick={() => {}} onOpen={() => {}} />)
+    const html = screen.getAllByTestId('marker')[0].getAttribute('data-html')
+    expect(html).toContain('t-none')
+    expect(html).toContain('>?<')
+  })
+
+  it('pans to a saved position before the list shows it', () => {
+    const props = { selected: null, placing: null, onPick: () => {}, onOpen: () => {} }
+    const { rerender } = render(<FleetMap pins={[]} focus={null} {...props} />)
+    rerender(<FleetMap pins={[]} focus={{ unit: 'A', n: 1, at: { lat: 3, lon: 4 } }} {...props} />)
+    expect(fakeMap.setView).toHaveBeenLastCalledWith([3, 4], 9)
+  })
 })

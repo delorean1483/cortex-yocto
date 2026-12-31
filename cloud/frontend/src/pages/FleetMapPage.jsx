@@ -1,13 +1,16 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { IconInfoCircle, IconMapPin, IconMapPinOff } from '@tabler/icons-react'
 import {
   useUnits, useLocations, useSetLocation, useClearLocation, useFleetLatest,
 } from '../data/hooks.js'
-import { unitView } from '../api/contract.js'
+import { unitRowView } from '../api/contract.js'
 import { validateLatLon, orderMapRows, orphanLocations, LABEL_MAX } from '../api/locations.js'
+import { useAuth } from '../contexts/AuthContext.jsx'
 import { useCan } from '../components/RoleGate.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
+import { useConfirm } from '../components/useConfirm.js'
 import FleetMap from '../components/map/FleetMap.jsx'
 
 const round = (n) => String(Math.round(n * 1e5) / 1e5)
@@ -43,38 +46,47 @@ function UnitRow({ r, canEdit, onShow, onEdit, onRemove }) {
 
 export default function FleetMapPage() {
   const navigate = useNavigate()
-  const { data: units, isLoading: unitsLoading } = useUnits()
+  const { role } = useAuth()
+  const { data: units, error: unitsError } = useUnits()
   const { data: locations, error: locError, refetch } = useLocations()
   const setLoc = useSetLocation()
   const clearLoc = useClearLocation()
-  const { allowed: canEdit } = useCan('location')
+  const { allowed: canEdit, reason: editReason } = useCan('location')
   const list = units || []
-  const { byUnit, pending } = useFleetLatest(list.map((u) => u.unit))
+  const { byUnit, failed } = useFleetLatest(list.map((u) => u.unit))
 
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t) }, [])
 
   const [selected, setSelected] = useState(null)
-  const [focus, setFocus] = useState(null) // { unit, n }: each request pans the map, even to the selected unit
-  const focusUnit = (unit) => { setSelected(unit); setFocus((f) => ({ unit, n: (f?.n || 0) + 1 })) }
-  const [editing, setEditing] = useState(null) // { unit, lat, lon, label, errors, apiError }
-  const [removing, setRemoving] = useState(null)
-  const [syncWarn, setSyncWarn] = useState('') // location saved but not delivered to the unit
+  const [focus, setFocus] = useState(null) // { unit, n, at }: each request pans the map, even to the selected unit
+  // `at` is the position to pan to when the unit's pin may not show it yet.
+  const focusUnit = (unit, at) => { setSelected(unit); setFocus((f) => ({ unit, n: (f?.n || 0) + 1, at })) }
+  const [editing, setEditing] = useState(null) // { id, unit, lat, lon, label, errors, apiError }
+  // The form open now; a save's result applies only to the form it came from.
+  const formId = useRef(0)
+  const openForm = useRef(null)
+  openForm.current = editing?.id ?? null
+  const removal = useConfirm(clearLoc)
+  const removing = removal.asked // { unit, body } as when it opened
+  const [notice, setNotice] = useState(null) // { unit, tone, text }: a save that needs attention outside its form
 
   const locByUnit = Object.fromEntries((locations || []).map((l) => [l.unit, l]))
   const rows = list.map((u) => ({
     u,
     tele: byUnit[u.unit],
-    view: pending[u.unit] ? undefined : unitView(byUnit[u.unit], now),
+    view: unitRowView(byUnit[u.unit], failed[u.unit], now),
     location: locByUnit[u.unit],
   }))
   const { placed, unplaced } = orderMapRows(rows)
-  const orphans = orphanLocations(locations, list.map((u) => u.unit))
+  // Admins only: they see every unit. For anyone else a unit that isn't listed is
+  // one they may no longer see.
+  const orphans = units && role === 'admin' ? orphanLocations(locations, list.map((u) => u.unit)) : []
   const pins = placed.map((r) => ({
     unit: r.u.unit,
     lat: r.location.lat,
     lon: r.location.lon,
-    tone: r.view?.tone || 'off',
+    tone: r.view?.tone || 'none',
     status: r.view?.status || 'Loading',
     headline: r.view?.headline || '',
     label: r.location.label,
@@ -82,6 +94,7 @@ export default function FleetMapPage() {
   }))
 
   const startEdit = (r) => setEditing({
+    id: ++formId.current,
     unit: r.u.unit,
     lat: r.location ? round(r.location.lat) : '',
     lon: r.location ? round(r.location.lon) : '',
@@ -89,18 +102,28 @@ export default function FleetMapPage() {
     errors: {},
     apiError: '',
   })
+  const askRemove = (unit) => removal.ask({
+    unit,
+    body: list.some((u) => u.unit === unit)
+      ? 'The unit will move to Not placed yet. You can set a new location any time.'
+      : 'The saved location for this unit will be deleted.',
+  })
   const onPick = (lat, lon) => setEditing((e) => (e ? { ...e, lat: round(lat), lon: round(lon), errors: {} } : e))
   const save = () => {
     const v = validateLatLon(editing.lat, editing.lon, editing.label)
     if (!v.ok) { setEditing({ ...editing, errors: v.errors }); return }
-    setLoc.mutate({ unit: editing.unit, ...v.value }, {
+    const { id, unit } = editing
+    setLoc.mutate({ unit, ...v.value }, {
       onSuccess: (res) => {
-        setSyncWarn(res?.unit_synced === false
-          ? `${editing.unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.`
-          : '')
-        focusUnit(editing.unit); setEditing(null)
+        setNotice((n) => (res?.unit_synced === false
+          ? { unit, tone: 'warn', text: `${unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.` }
+          : n?.unit === unit ? null : n))
+        if (openForm.current === id) { focusUnit(unit, v.value); setEditing(null) }
       },
-      onError: (e) => setEditing((cur) => cur && { ...cur, apiError: e.message }),
+      onError: (e) => {
+        if (openForm.current === id) setEditing((cur) => cur && { ...cur, apiError: e.message })
+        else setNotice({ unit, tone: 'err', text: `Couldn't save ${unit}'s location: ${e.message}` })
+      },
     })
   }
 
@@ -114,10 +137,10 @@ export default function FleetMapPage() {
 
   return (
     <>
-      {syncWarn && (
-        <div className="notice" role="status" style={{ color: 'var(--warn)' }}>
-          {syncWarn}
-          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setSyncWarn('')}>Dismiss</button>
+      {notice && (
+        <div className="notice" role="status" style={{ color: `var(--${notice.tone})` }}>
+          {notice.text}
+          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setNotice(null)}>Dismiss</button>
         </div>
       )}
 
@@ -195,7 +218,7 @@ export default function FleetMapPage() {
             <section className="panel" aria-label="On the map">
               <h2 className="map-side-h">On the map <span className="map-side-sub">· by status</span></h2>
               {placed.map((r) => (
-                <UnitRow key={r.u.unit} r={r} canEdit={canEdit} onShow={focusUnit} onEdit={startEdit} onRemove={setRemoving} />
+                <UnitRow key={r.u.unit} r={r} canEdit={canEdit} onShow={focusUnit} onEdit={startEdit} onRemove={askRemove} />
               ))}
             </section>
           )}
@@ -213,7 +236,7 @@ export default function FleetMapPage() {
                     {l.label && <div className="map-row-sub">{l.label}</div>}
                   </div>
                   {canEdit && (
-                    <button className="btn btn-sm btn-red" aria-label={`Remove location for ${l.unit}`} onClick={() => setRemoving(l.unit)}>
+                    <button className="btn btn-sm btn-red" aria-label={`Remove location for ${l.unit}`} onClick={() => askRemove(l.unit)}>
                       Remove
                     </button>
                   )}
@@ -222,7 +245,7 @@ export default function FleetMapPage() {
             </section>
           )}
 
-          {!unitsLoading && list.length === 0 && <div className="notice">No units yet.</div>}
+          {units ? list.length === 0 && <NoUnits /> : unitsError && <NoUnits error={unitsError} />}
 
           <p className="map-note">
             <IconInfoCircle size={16} aria-hidden="true" />
@@ -232,16 +255,13 @@ export default function FleetMapPage() {
       </div>
 
       <ConfirmDialog
-        open={!!removing}
-        title={`Remove location for ${removing}?`}
-        body={list.some((u) => u.unit === removing)
-          ? 'The unit will move to Not placed yet. You can set a new location any time.'
-          : 'The saved location for this unit will be deleted.'}
+        {...removal.dialog}
+        title={`Remove location for ${removing?.unit}?`}
+        body={removing?.body}
         confirmLabel="Remove"
+        confirmDisabled={editReason}
         danger
-        pending={clearLoc.isPending}
-        onConfirm={() => clearLoc.mutate(removing, { onSettled: () => setRemoving(null) })}
-        onCancel={() => setRemoving(null)}
+        onConfirm={() => removal.send(removing.unit)}
       />
     </>
   )

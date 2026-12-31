@@ -214,6 +214,8 @@ button { font-family: inherit; }
 .t-warn { color: var(--warn); background: var(--warn-soft); }
 .t-ok   { color: var(--ok);   background: var(--ok-soft); }
 .t-off  { color: var(--off);  background: var(--off-soft); }
+/* status not known: loading, or it couldn't be loaded */
+.t-none { color: var(--color-text-secondary); background: transparent; box-shadow: inset 0 0 0 1px var(--color-border-secondary); }
 
 .panel { border: 1px solid var(--color-border-secondary); border-radius: 12px; background: var(--color-background-primary); overflow: hidden; }
 .panel { flex-shrink: 0; }
@@ -233,7 +235,8 @@ a.btn, a.btn:hover { text-decoration: none; }
 .ucard.c-warn { border: 2px solid var(--warn); padding: 17px 19px; }
 /* last-known readings (unit offline, or its APU silent) */
 .ucard.stale .kv-val { color: var(--color-text-tertiary); }
-.ucard-name { font-size: 18px; font-weight: 600; }
+.ucard-name { font-size: 18px; font-weight: 600; white-space: nowrap; }
+.ucard-fleet { min-width: 0; font-size: 14px; color: var(--color-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ucard-head { font-size: 16px; font-weight: 600; }
 .kv4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 12px 0; border-top: 1px solid var(--color-border-tertiary); border-bottom: 1px solid var(--color-border-tertiary); }
 .kv-lbl { font-size: 13px; color: var(--color-text-secondary); }
@@ -365,6 +368,7 @@ details.ref[open] > summary .chev { transform: rotate(90deg); }
 .map-pin.t-warn { background: #9A4E00; }
 .map-pin.t-ok { background: #2E7D32; }
 .map-pin.t-off { background: #5F6A74; }
+.map-pin.t-none { background: #fff; color: #5F6A74; border: 2px dashed #5F6A74; }
 .map-pin.placing { background: var(--accent-fill); outline: 3px solid rgba(11,127,174,.35); }
 .map-pop { display: flex; flex-direction: column; gap: 6px; min-width: 180px; font-family: 'IBM Plex Sans', sans-serif; }
 .map-pop-unit { font-size: 15px; font-weight: 600; }

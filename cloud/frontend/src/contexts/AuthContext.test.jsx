@@ -127,4 +127,24 @@ describe('AuthContext logout', () => {
     act(() => { auth.logout() })
     expect(qc.getQueryCache().getAll()).toHaveLength(0)
   })
+
+  it('forgets the selected unit', () => {
+    mount()
+    act(() => { auth.login(jwt({ email: 'a@b.c', role: 'fm' }), 'rt') })
+    act(() => { auth.setSelectedUnit('APU-1') })
+    act(() => { auth.logout() })
+    expect(auth.selectedUnit).toBeNull()
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('APU-1')
+  })
+
+  // Signing in from /login while a session is still open, with no logout between.
+  it('a sign-in over an open session keeps nothing of it', () => {
+    mount()
+    act(() => { auth.login(jwt({ email: 'a@b.c', role: 'fm' }), 'rt') })
+    act(() => { auth.setSelectedUnit('APU-1') })
+    qc.setQueryData(['units'], { units: [{ unit: 'APU-1' }] })
+    act(() => { auth.login(jwt({ email: 'd@e.f', role: 'eu' }), 'rt2') })
+    expect(auth.selectedUnit).toBeNull()
+    expect(qc.getQueryCache().getAll()).toHaveLength(0)
+  })
 })

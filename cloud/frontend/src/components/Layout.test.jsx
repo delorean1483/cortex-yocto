@@ -61,6 +61,18 @@ describe('Layout', () => {
     expect(screen.queryByRole('combobox', { name: /Preview as/ })).toBeNull()
   })
 
+  it.each([1440, 390])('says next to the preview select what it changes (%i px)', (width) => {
+    authState.canPreview = true
+    renderAt(width)
+    const note = screen.getByText('Preview changes menus, not data.')
+    expect(screen.getByRole('combobox', { name: /Preview as/ }).getAttribute('aria-describedby')).toBe(note.id)
+  })
+
+  it('no preview note without the select', () => {
+    renderAt(1440)
+    expect(screen.queryByText('Preview changes menus, not data.')).toBeNull()
+  })
+
   it('preview select shows for canPreview', () => {
     authState.canPreview = true
     renderAt(1440)

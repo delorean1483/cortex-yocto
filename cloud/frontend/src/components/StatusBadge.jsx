@@ -1,6 +1,6 @@
-import { IconAlertTriangle, IconAlertCircle, IconCircleCheck, IconWifiOff } from '@tabler/icons-react'
+import { IconAlertTriangle, IconAlertCircle, IconCircleCheck, IconWifiOff, IconHelpCircle } from '@tabler/icons-react'
 
-const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
+const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff, none: IconHelpCircle }
 
 export default function StatusBadge({ view, size = 16, small = false }) {
   const Icon = TONE_ICON[view.tone]

@@ -7,7 +7,9 @@ import { api } from '../api/client.js'
 import { useAuth } from '../contexts/AuthContext.jsx'
 import { faultInfo, ageText, faultStateView, shortWhen, fleetFaultRows, severityCounts, unitView } from '../api/contract.js'
 import { useFleetLatest } from '../data/hooks.js'
+import { useSelectedUnit } from '../data/useSelectedUnit.js'
 import UnitPicker, { ALL_UNITS } from '../components/UnitPicker.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import FilterChips from '../components/FilterChips.jsx'
 
 const WINDOW_LABEL = 'last 7 days'
@@ -39,31 +41,21 @@ function FaultCell({ info, cleared }) {
 }
 
 export default function AlertsPage() {
-  const { selectedUnit, setSelectedUnit, role } = useAuth()
+  const { role } = useAuth()
+  const { units, unit, setUnit, error: unitsError, empty } = useSelectedUnit()
   const fleetRole = role === 'admin' || role === 'fm'
-  // Scope is page-local: AuthContext's selectedUnit is shared with other pages
-  // and must never hold the all-units sentinel.
-  const [scope, setScope]   = useState(fleetRole ? ALL_UNITS : selectedUnit)
-  const [units, setUnits]   = useState([])
-  const [ready, setReady]   = useState(false)
-  const [unitsError, setUnitsError] = useState('')
+  // Page-local: the selected unit is shared with other pages and must never
+  // hold the all-units sentinel.
+  const [allUnits, setAllUnits] = useState(fleetRole)
   const [results, setResults] = useState(null)
   const [sev, setSev]       = useState('all')
   // Derived from the current role every render: a Preview-as switch to a
   // single-unit role must not leave fleet-wide data under a unit picker.
-  const allMode = fleetRole && scope === ALL_UNITS
-  const eff = allMode ? ALL_UNITS : ((scope !== ALL_UNITS && scope) || selectedUnit || units[0]?.unit)
+  const allMode = fleetRole && allUnits
+  const eff = allMode ? ALL_UNITS : unit
 
   useEffect(() => {
-    api.listUnits().then(d => {
-      const list = d.units || []
-      setUnits(list)
-      if (!fleetRole && !selectedUnit && list.length > 0) setSelectedUnit(list[0].unit)
-    }).catch(err => setUnitsError(err?.message || 'request failed')).finally(() => setReady(true))
-  }, [])
-
-  useEffect(() => {
-    if (!eff || (allMode && !ready)) return
+    if (units.length === 0) return
     let live = true
     setResults(null)
     const targets = allMode ? units.map(u => u.unit) : [eff]
@@ -74,7 +66,7 @@ export default function AlertsPage() {
         : { unit: targets[i], error: r.reason }))
     })
     return () => { live = false }
-  }, [eff, allMode && ready, allMode ? units : null])
+  }, [eff, allMode ? units : null, units.length === 0])
 
   const { byUnit, pending } = useFleetLatest(units.map(u => u.unit))
   const now = Date.now()
@@ -97,9 +89,11 @@ export default function AlertsPage() {
   const BannerIcon = tone === 'ok' ? IconCircleCheck : tone === 'err' ? IconAlertTriangle : IconAlertCircle
 
   const pick = (v) => {
-    setScope(v)
-    if (v !== ALL_UNITS) setSelectedUnit(v)
+    setAllUnits(v === ALL_UNITS)
+    if (v !== ALL_UNITS) setUnit(v)
   }
+
+  if (unitsError || empty) return <NoUnits error={unitsError} />
 
   return (
     <>
@@ -122,8 +116,7 @@ export default function AlertsPage() {
             : `Couldn't load faults for ${failed[0]}: ${results?.[0]?.error?.message || 'request failed'}`}
         </div>
       )}
-      {unitsError && <div className="notice" style={{ color: 'var(--err)' }}>{`Couldn't load the unit list: ${unitsError}`}</div>}
-      {!results && eff && !(allMode && unitsError) && <div className="skeleton" style={{ height: 88, borderRadius: 14 }} />}
+      {!results && <div className="skeleton" style={{ height: 88, borderRadius: 14 }} />}
 
       {results && !allMode && failed.length === 0 && (
         <section aria-label="Fault status" className={`banner b-${tone}`}>
@@ -139,7 +132,7 @@ export default function AlertsPage() {
         </section>
       )}
 
-      {results && allMode && !unitsError && (
+      {results && allMode && (
         <div className="sec-hd" style={{ marginBottom: 0 }}>
           <h2 id="active-h" className="sec-title" style={{ margin: 0 }}>Active faults</h2>
           <span className="sec-sub">{active.length === 0 ? 'None across all units' : `${active.length} across ${plural(unitCount, 'unit')}`}</span>

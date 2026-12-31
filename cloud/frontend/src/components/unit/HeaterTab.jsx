@@ -4,6 +4,9 @@ import { heaterStateLabel, heaterFlags, fmt, heaterCmdSeq, heaterDesiredPending,
 import { useCommand, useShadow } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
+import { useConfirm } from '../../components/useConfirm.js'
+import NoTelemetry from './NoTelemetry.jsx'
+import { heaterBlock } from './gates.js'
 
 function Cell({ label, value }) {
   return (
@@ -17,8 +20,10 @@ function Cell({ label, value }) {
 export default function HeaterTab({ tele, unit, isDemo }) {
   const command = useCommand()
   const { data: shadow } = useShadow(unit)
-  const { allowed, reason } = useCan('heater')
-  const [confirm, setConfirm] = useState(null) // { title, body, cmd }
+  const can = useCan('heater')
+  // A dialog is about the heater as reported: without one it closes.
+  const confirm = useConfirm(command, !!tele?.heater_present)
+  const asked = confirm.asked // { unit, title, body, cmd, start }
   const [level, setLevel] = useState(tele?.heater_target_level || 3)
   const [setpoint, setSetpoint] = useState(tele?.heater_setpoint_f || 72)
 
@@ -38,8 +43,25 @@ export default function HeaterTab({ tele, unit, isDemo }) {
     }
   }, [pending, baseSeq, seq])
 
-  if (!tele) return <div className="notice">Waiting for telemetry…</div>
-  if (!tele.heater_present) return <div className="notice">No heater detected on this unit.</div>
+  const block = (start) => heaterBlock({ tele, can, isDemo, start })
+  const ask = (title, body, cmd, start = false) => confirm.ask({ unit, title, body, cmd, start })
+  const run = () => confirm.send(
+    { unit: asked.unit, body: asked.cmd },
+    () => { setBaseSeq(seq); setPending(true); setApplied(false) },
+  )
+  const dialog = (
+    <ConfirmDialog
+      {...confirm.dialog}
+      title={asked?.title}
+      body={asked?.body}
+      confirmLabel="Send"
+      confirmDisabled={asked && block(asked.start)}
+      onConfirm={run}
+    />
+  )
+
+  if (!tele || (tele.link && tele.ts == null)) return <><NoTelemetry pending={tele === undefined} />{dialog}</>
+  if (!tele.heater_present) return <><div className="notice">No heater detected on this unit.</div>{dialog}</>
 
   const flags = heaterFlags(tele.heater_flags)
   const ext = heaterExt(tele)
@@ -50,17 +72,9 @@ export default function HeaterTab({ tele, unit, isDemo }) {
   const useSetpoint = ext && tele.heater_control === 'setpoint'
   const typeLabel = heaterTypeLabel(tele.heater_type) || 'VEVOR'
   const stateText = ext ? heaterPhaseLabel(tele.heater_phase) : heaterStateLabel(tele.heater_state)
-  const disabled = !allowed || isDemo
-  const disabledReason = isDemo ? 'Demo units cannot be controlled.' : reason
+  const disabled = !!block(false)
+  const powerReason = block(!on)
   const showPending = pending || heaterDesiredPending(shadow)
-
-  const ask = (title, body, cmd) => setConfirm({ title, body, cmd })
-  const run = () => {
-    command.mutate({ unit, body: confirm.cmd }, {
-      onSuccess: () => { setBaseSeq(seq); setPending(true); setApplied(false) },
-      onSettled: () => setConfirm(null),
-    })
-  }
 
   return (
     <div className="card">
@@ -111,13 +125,12 @@ export default function HeaterTab({ tele, unit, isDemo }) {
       {/* Controls */}
       <div style={{ marginTop: 14, paddingTop: 12, borderTop: '0.5px solid var(--color-border-tertiary)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
-             title={disabled ? disabledReason : undefined}>
-          <button className={`btn btn-sm ${on ? 'btn-red' : 'btn-primary'}`} disabled={disabled || (fault && !on)}
-            title={fault && !on ? 'Clear the fault before starting the heater.' : undefined}
+             title={block(false) || undefined}>
+          <button className={`btn btn-sm ${on ? 'btn-red' : 'btn-primary'}`} disabled={!!powerReason} title={powerReason || undefined}
             onClick={() => ask(
               on ? `Turn heater OFF` : `Turn heater ON`,
               `${on ? 'Stop' : 'Start'} the diesel heater on ${unit}?`,
-              { heater: { on: on ? 0 : 1 } })}>
+              { heater: { on: on ? 0 : 1 } }, !on)}>
             {on ? 'Turn off' : 'Turn on'}
           </button>
 
@@ -157,18 +170,10 @@ export default function HeaterTab({ tele, unit, isDemo }) {
           {showPending && <span className="pill p-a">Pending…</span>}
           {applied && !showPending && <span className="pill p-g">Applied ✓</span>}
         </div>
-        {disabled && <div style={{ marginTop: 8, fontSize: 11, color: 'var(--color-text-tertiary)' }}>{disabledReason}</div>}
+        {powerReason && <div style={{ marginTop: 8, fontSize: 11, color: 'var(--color-text-tertiary)' }}>{powerReason}</div>}
       </div>
 
-      <ConfirmDialog
-        open={!!confirm}
-        title={confirm?.title}
-        body={confirm?.body}
-        confirmLabel="Send"
-        pending={command.isPending}
-        onConfirm={run}
-        onCancel={() => setConfirm(null)}
-      />
+      {dialog}
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { isStale, modeLabel } from '../../api/contract.js'
 import ApuControls from './ApuControls.jsx'
 
+// `tele` is undefined until the first answer, null for a unit that never reported.
 export default function RemoteControlTab({ tele, unit, isDemo }) {
   return (
     <>
@@ -13,7 +14,7 @@ export default function RemoteControlTab({ tele, unit, isDemo }) {
             {' · '}<span style={{ color: 'var(--color-text-tertiary)' }}>RPM</span> {tele.rpm}
           </div>
         )}
-        <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={!!tele && isStale(tele)} />
+        <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={isStale(tele)} />
       </div>
 
       <div className="notice">

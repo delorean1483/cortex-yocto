@@ -244,7 +244,7 @@ export function unitView(tele, now = Date.now()) {
       seen: `Unit reported ${ageText(now - Number(tele.link.heartbeat_ts))}`, stale: true, attention: true }
   }
   if (!tele || tele.ts == null) {
-    return { tone: 'off', status: 'No data', headline: 'Waiting for first report', seen: '—', stale: true, attention: false }
+    return { tone: 'off', status: 'Offline', headline: 'No recent data', seen: '—', stale: true, attention: true }
   }
   const age = now - Number(tele.ts)
   if (age > 60000) {
@@ -273,6 +273,22 @@ export function unitView(tele, now = Date.now()) {
   return { tone: 'ok', status: running ? 'Running' : 'Standby', headline, seen, stale: false, attention: false }
 }
 
+// Whether a unit's /latest query has failed without ever having had an answer.
+// While it is tried again it still counts as failed. An answer without
+// telemetry is null, not undefined.
+export function latestFailed({ data, isError, errorUpdateCount }) {
+  return data === undefined && (isError || errorUpdateCount > 0)
+}
+
+// unitView for a row in a list of units. Without an answer nothing is known
+// about the unit, which isn't the same as Offline: undefined while loading, or
+// its own view once that has `failed` (latestFailed).
+export function unitRowView(tele, failed, now) {
+  if (tele !== undefined) return unitView(tele, now)
+  if (!failed) return undefined
+  return { tone: 'none', status: "Couldn't load", headline: 'Its status is unknown', seen: '—', stale: true, attention: false }
+}
+
 // The unit is still reporting but its APU controller is not answering Modbus.
 // The agent sends no telemetry then, only a shadow heartbeat with apu_link
 // "down", which /latest returns as `link` (older agents send none and read
@@ -286,21 +302,21 @@ export function apuSilent(tele, now = Date.now()) {
 // /latest response -> the telemetry row with the shadow's APU-link report on it
 // as `link`, so every unitView() caller sees it. A unit whose APU has been
 // silent for over a day has no telemetry row in range but still gets an
-// object, so it reads "No APU data" rather than "No data".
+// object, so it reads "No APU data" rather than "Offline".
 export function latestWithLink(d) {
   if (!d) return d
   if (!d.link) return d.latest ?? null
   return { ...(d.latest || {}), link: d.link }
 }
 
-const TONE_RANK = { err: 0, warn: 1, off: 2, ok: 3 }
+const TONE_RANK = { err: 0, warn: 1, off: 2, none: 3, ok: 4 }
 
 // Array.sort comparator over { view } rows: faults first, then warnings,
-// offline, healthy; rows without a view yet go last. Array.sort is stable, so
-// the fleet's own order holds within a tone.
+// offline, couldn't load, healthy; rows without a view yet go last. Array.sort
+// is stable, so the fleet's own order holds within a tone.
 export function byAttention(a, b) {
-  const ra = a.view ? TONE_RANK[a.view.tone] ?? 4 : 5
-  const rb = b.view ? TONE_RANK[b.view.tone] ?? 4 : 5
+  const ra = a.view ? TONE_RANK[a.view.tone] ?? 5 : 6
+  const rb = b.view ? TONE_RANK[b.view.tone] ?? 5 : 6
   return ra - rb
 }
 
@@ -437,7 +453,7 @@ export function faultStateView(f, info) {
 }
 
 // Dashboard rows are { u, tele, view? }. Counts by view.tone; rows whose
-// telemetry hasn't loaded (no view) are not counted.
+// telemetry hasn't loaded (no view) or couldn't be (tone none) are not counted.
 export function toneCounts(rows) {
   const out = { err: 0, warn: 0, off: 0, ok: 0 }
   for (const r of rows) {
@@ -447,14 +463,74 @@ export function toneCounts(rows) {
   return out
 }
 
-// tone null = any. q is a trimmed, case-insensitive substring of unit or
-// fleet_id. Rows without a view pass only when no tone is selected.
+// A unit's or person's fleet as shown: its name, else its id; null without one.
+export function fleetLabel(u) {
+  return u?.fleet_name || u?.fleet_id || null
+}
+
+// Two fleets can have the same name. Below, a fleet is a row of the fleet list
+// or a unit's or person's row, which has its fleet's name as fleet_name.
+const nameOf = (fleet) => fleet.name || fleet.fleet_name
+
+// A fleet as a choice: "Name (ID)", or its ID without a name.
+export function fleetFullName(fleet) {
+  const name = nameOf(fleet)
+  return name ? `${name} (${fleet.fleet_id})` : fleet.fleet_id
+}
+
+// Returns a function that gives a fleet's name, with the ID if a different one
+// among the `known` fleets has it too; null for a unit or person without one.
+export function fleetNamer(known) {
+  return (fleet) => {
+    if (!fleet?.fleet_id) return null
+    const name = nameOf(fleet)
+    const shared = !!name && known.some((k) => k.fleet_id && k.fleet_id !== fleet.fleet_id && nameOf(k) === name)
+    return shared ? fleetFullName(fleet) : name || fleet.fleet_id
+  }
+}
+
+// Demo units can't be configured or put in a fleet; their names are reserved.
+export const isDemoUnit = (unit) => unit.startsWith('APU-DEMO-')
+
+// The { role, fleet_id, units } of a user row, or of what was sent for one, with
+// '' and [] for what it doesn't have.
+export function accessOf({ role, fleet_id, units }) {
+  return { role: role || '', fleet_id: fleet_id || '', units: units || [] }
+}
+
+// Whether two of them give the same access, whatever the order of the units.
+// A person who is gone (undefined) has none, so equals nobody.
+export function sameAccess(a, b) {
+  if (!a || !b) return false
+  const key = (x) => {
+    const { role, fleet_id, units } = accessOf(x)
+    return JSON.stringify([role, fleet_id, [...new Set(units)].sort()])
+  }
+  return key(a) === key(b)
+}
+
+// The API's answer for a unit the person can't see, real or not. Other 404s
+// and failures say nothing about access.
+export function isUnitNotFound(error) {
+  return error?.status === 404 && error.message === 'Unit not found'
+}
+
+// What to say when the signed-in person's unit list is empty. A role that isn't
+// known reads as an end user, as in the API.
+export function noUnitsText(role) {
+  if (role === 'admin') return 'No units found. Fleet data appears once a device connects to IoT Core and sends telemetry.'
+  if (role === 'fm' || role === 'maint') return 'No APUs in this fleet yet.'
+  return 'No APU is assigned to you yet. Ask your fleet manager.'
+}
+
+// tone null = any. q is a trimmed, case-insensitive substring of unit, fleet_id
+// or fleet_name. Rows without a view pass only when no tone is selected.
 export function filterRows(rows, { tone, q }) {
   const needle = String(q || '').trim().toLowerCase()
   return rows.filter((r) => {
     if (tone && r.view?.tone !== tone) return false
     if (!needle) return true
-    return [r.u.unit, r.u.fleet_id].some((s) => s != null && String(s).toLowerCase().includes(needle))
+    return [r.u.unit, r.u.fleet_id, r.u.fleet_name].some((s) => s != null && String(s).toLowerCase().includes(needle))
   })
 }
 

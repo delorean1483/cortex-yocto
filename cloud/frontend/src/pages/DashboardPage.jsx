@@ -4,9 +4,10 @@ import {
   IconAlertTriangle, IconAlertCircle, IconCircleCheck, IconWifiOff, IconChevronRight,
 } from '@tabler/icons-react'
 import StatusBadge from '../components/StatusBadge.jsx'
+import NoUnits from '../components/NoUnits.jsx'
 import SearchInput from '../components/SearchInput.jsx'
 import { useUnits, useUnitLatest } from '../data/hooks.js'
-import { unitView, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText } from '../api/contract.js'
+import { unitRowView, latestFailed, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText, fleetLabel } from '../api/contract.js'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
 const TONE_TEXT = { err: 'var(--err)', warn: 'var(--warn)' }
@@ -18,8 +19,10 @@ function unitHref(unit) {
 // Fetches one unit's latest telemetry and hands it up, so the page can sort
 // cards and build the attention list across the whole fleet.
 function UnitProbe({ unit, onData }) {
-  const { data, isLoading } = useUnitLatest(unit)
-  useEffect(() => { onData(unit, data, isLoading) }, [unit, data, isLoading, onData])
+  const query = useUnitLatest(unit)
+  const { data } = query
+  const failed = latestFailed(query)
+  useEffect(() => { onData(unit, data, failed) }, [unit, data, failed, onData])
   return null
 }
 
@@ -39,7 +42,7 @@ function UnitCard({ u, tele, view }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <span className="ucard-name">{u.unit}</span>
         {u.demo && <span className="badge badge-sm t-off">demo</span>}
-        {u.fleet_id && <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>{u.fleet_id}</span>}
+        {fleetLabel(u) && <span className="ucard-fleet">{fleetLabel(u)}</span>}
         <span style={{ flex: 1 }} />
         <StatusBadge view={view} />
       </div>
@@ -120,7 +123,7 @@ function ViewToggle({ value, onChange }) {
 // name is the keyboard-reachable link; the whole row is a mouse shortcut to it.
 function UnitTable({ rows, now }) {
   const navigate = useNavigate()
-  const withFleet = rows.some((r) => r.u.fleet_id)
+  const withFleet = rows.some((r) => fleetLabel(r.u))
   // Leave clicks the link already handled (incl. Cmd/Ctrl-click to a new tab)
   // and drag-selections alone; a plain click elsewhere opens the unit.
   const openRow = (e, unit) => {
@@ -150,7 +153,7 @@ function UnitTable({ rows, now }) {
           <tbody>
             {rows.map(({ u, tele, view }) => {
               const err = view?.tone === 'err'
-              const detail = !view ? 'Loading…' : (view.tone === 'off' && tele ? 'Not reporting' : view.headline)
+              const detail = !view ? 'Loading…' : (view.tone === 'off' && tele?.ts != null ? 'Not reporting' : view.headline)
               // Last-known readings of a unit that stopped reporting are history, not current state.
               const num = view?.stale && tele ? 'num utbl-stale' : 'num'
               return (
@@ -160,7 +163,7 @@ function UnitTable({ rows, now }) {
                     <Link to={unitHref(u.unit)} className="utbl-unit">{u.unit}</Link>
                     {u.demo && <span className="badge badge-sm t-off utbl-demo">demo</span>}
                   </td>
-                  {withFleet && <td className="utbl-sub">{u.fleet_id || '—'}</td>}
+                  {withFleet && <td className="utbl-sub">{fleetLabel(u) || '—'}</td>}
                   <td className={err ? 'grow utbl-err' : 'grow'}>{detail}</td>
                   <td className={num}><Val v={tele?.batt_v} format={(n) => `${oneDecimal(n)} V`} /></td>
                   <td className={num}>{fmt.tempF(tele?.cabin_temp_f)}</td>
@@ -183,7 +186,7 @@ function UnitTable({ rows, now }) {
 
 export default function DashboardPage() {
   const { data: units, isLoading, error } = useUnits()
-  const [latest, setLatest] = useState({}) // unit -> { tele, pending }
+  const [latest, setLatest] = useState({}) // unit -> { tele, failed }
   const [tone, setTone] = useState(null)
   const [q, setQ] = useState('')
   const [view, setView] = useState(loadView)
@@ -196,27 +199,27 @@ export default function DashboardPage() {
     return () => clearInterval(t)
   }, [])
 
-  const onData = useCallback((unit, tele, pending) => {
-    setLatest((s) => (s[unit] && s[unit].tele === tele && s[unit].pending === pending
-      ? s : { ...s, [unit]: { tele, pending } }))
+  const onData = useCallback((unit, tele, failed) => {
+    setLatest((s) => (s[unit] && s[unit].tele === tele && s[unit].failed === failed
+      ? s : { ...s, [unit]: { tele, failed } }))
   }, [])
 
   if (error) return <div className="notice" style={{ color: 'var(--err)' }}>⚠ {error.message}</div>
 
   const list = units || []
-  // Unit telemetry resolves card by card; hold summary claims until all have.
-  const settled = !isLoading && list.every((u) => latest[u.unit] && !latest[u.unit].pending)
   const rows = list
     .map((u) => {
       const entry = latest[u.unit]
-      const view = entry && !entry.pending ? unitView(entry.tele, now) : undefined
-      return { u, tele: entry?.tele, view }
+      return { u, tele: entry?.tele, view: unitRowView(entry?.tele, entry?.failed, now) }
     })
     .sort(byAttention)
+  // Unit telemetry resolves card by card; hold summary claims until all have.
+  const settled = !isLoading && rows.every((r) => r.view)
   const counts = toneCounts(rows)
   const shown = filterRows(rows, { tone, q })
   const needs = shown.filter((r) => r.view?.attention)
-  const normal = shown.filter((r) => r.view && !r.view.attention)
+  const unknown = shown.filter((r) => r.view?.tone === 'none')
+  const normal = shown.filter((r) => r.view?.tone === 'ok')
   const pending = shown.filter((r) => !r.view)
   const clearFilter = () => { setTone(null); setQ('') }
 
@@ -246,9 +249,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {!isLoading && list.length === 0 && (
-        <div className="notice">No units found. Fleet data appears once a device connects to IoT Core and sends telemetry.</div>
-      )}
+      {units?.length === 0 && <NoUnits />}
 
       {!isLoading && list.length > 0 && shown.length === 0 && (
         <div className="notice" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -259,6 +260,7 @@ export default function DashboardPage() {
 
       {view === 'table' && shown.length > 0 && <UnitTable rows={shown} now={now} />}
       {view === 'cards' && needs.length > 0 && <Section id="attn-h" title="Needs attention" rows={needs} />}
+      {view === 'cards' && unknown.length > 0 && <Section id="none-h" title="Couldn't load" rows={unknown} />}
       {view === 'cards' && normal.length > 0 && <Section id="ok-h" title="Running normally" rows={normal} />}
       {view === 'cards' && pending.length > 0 && (
         <div className="ugrid">

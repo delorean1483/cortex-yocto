@@ -3,18 +3,20 @@ import { render, screen, within, fireEvent } from '@testing-library/react'
 import { MemoryRouter, Routes, Route, useParams, useNavigate } from 'react-router-dom'
 
 const FRESH = () => Date.now()
-const state = vi.hoisted(() => ({ loading: false, latestPending: false, latest: {}, noFleet: false }))
+const state = vi.hoisted(() => ({ loading: false, latestPending: false, latest: {}, noFleet: false, fleet: null }))
 
 vi.mock('../data/hooks.js', () => ({
   useUnits: () => (state.loading
     ? { data: undefined, isLoading: true, error: null }
-    : { data: [{ unit: 'APU-1', demo: false, ...(state.noFleet ? {} : { fleet_id: 'NORTH-FLEET' }) },
+    : { data: [{ unit: 'APU-1', demo: false, ...(state.noFleet ? {} : state.fleet || { fleet_id: 'FLEET-001', fleet_name: 'Northbound Freight' }) },
                 { unit: 'APU-DEMO-01', demo: true }],
         isLoading: false, error: null }),
   useUnitLatest: (unit) => (state.latestPending
     ? { data: undefined, isLoading: true }
     : { data: state.latest[unit], isLoading: false }),
 }))
+
+vi.mock('../contexts/AuthContext.jsx', () => ({ useAuth: () => ({ role: 'admin' }) }))
 
 import DashboardPage from './DashboardPage.jsx'
 
@@ -89,8 +91,15 @@ describe('DashboardPage', () => {
 
   it('shows the fleet after the unit name only when present', () => {
     renderPage()
-    expect(within(screen.getByRole('link', { name: 'Open APU-1' })).getByText('NORTH-FLEET')).toBeTruthy()
-    expect(screen.getAllByText('NORTH-FLEET')).toHaveLength(1)
+    expect(within(screen.getByRole('link', { name: 'Open APU-1' })).getByText('Northbound Freight')).toBeTruthy()
+    expect(screen.getAllByText('Northbound Freight')).toHaveLength(1)
+  })
+
+  it('shows the id of a fleet without a name', () => {
+    state.fleet = { fleet_id: 'FLEET-009', fleet_name: null }
+    renderPage()
+    state.fleet = null
+    expect(within(screen.getByRole('link', { name: 'Open APU-1' })).getByText('FLEET-009')).toBeTruthy()
   })
 
   it('sorts the faulted unit first and labels it Fault', () => {
@@ -189,7 +198,7 @@ describe('DashboardPage table view', () => {
     expect(within(rows[0]).getByText('APU-1')).toBeTruthy()
     expect(within(rows[0]).getByText('Fault')).toBeTruthy()
     expect(within(rows[0]).getByText('Low oil pressure')).toBeTruthy()
-    expect(within(rows[0]).getByText('NORTH-FLEET')).toBeTruthy()
+    expect(within(rows[0]).getByText('Northbound Freight')).toBeTruthy()
     expect(within(rows[1]).getByText('APU-DEMO-01')).toBeTruthy()
     expect(within(rows[1]).getByText('demo')).toBeTruthy()
     expect(within(rows[1]).getByText('13.9 V').className).toContain('num')
@@ -242,6 +251,15 @@ describe('DashboardPage table view', () => {
     const row = bodyRows()[0]
     expect(within(row).getByText('Not reporting')).toBeTruthy()
     expect(within(row).getByText('2 h ago')).toBeTruthy()
+  })
+
+  it('does not call a unit with only an APU link "Not reporting"', () => {
+    state.latest['APU-1'] = { link: { apu: 'ok', since: null, heartbeat_ts: Date.now() } }
+    renderPage()
+    showTable()
+    const row = bodyRows().find((r) => within(r).queryByText('APU-1'))
+    expect(within(row).getByText('No recent data')).toBeTruthy()
+    expect(within(row).queryByText('Not reporting')).toBeNull()
   })
 
   it('applies the count-tile filter to the table', () => {

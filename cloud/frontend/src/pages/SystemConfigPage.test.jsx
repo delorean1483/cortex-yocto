@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 
 const state = vi.hoisted(() => ({ role: 'admin', unit: 'TRUCK-001', shadow: null, mutate: null, navigate: null }))
 
@@ -15,6 +15,9 @@ vi.mock('../data/hooks.js', () => ({
   useSetConfig: () => ({ mutate: state.mutate, isPending: false }),
 }))
 
+// Tested on this page in FleetAssignment.test.jsx.
+vi.mock('../components/FleetAssignment.jsx', () => ({ default: () => null }))
+
 import SystemConfigPage from './SystemConfigPage.jsx'
 
 describe('SystemConfigPage', () => {
@@ -23,7 +26,7 @@ describe('SystemConfigPage', () => {
     state.unit = 'TRUCK-001'
     state.shadow = { reported: { poll_interval_s: 10, firmware_version: '1.2.57', ota_status: 'idle' } }
     state.navigate = vi.fn()
-    state.mutate = vi.fn((vars, opts) => opts?.onSuccess?.())
+    state.mutate = vi.fn((vars, opts) => { opts?.onSuccess?.(); opts?.onSettled?.() })
   })
 
   it('shows the interval the unit reports and unit info', () => {
@@ -42,6 +45,61 @@ describe('SystemConfigPage', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Change interval' }).at(-1)) // dialog's confirm
     expect(state.mutate.mock.calls[0][0]).toEqual({ unit: 'TRUCK-001', config: { poll_interval_s: 15 } })
     expect(screen.getByText('Pending').className).toContain('t-warn')
+  })
+
+  it('an open confirmation keeps the interval it was opened with', () => {
+    render(<SystemConfigPage />)
+    fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change interval' }))
+    fireEvent.click(screen.getByRole('radio', { name: '20 s' }))
+    expect(screen.getByText('Change reporting interval to 15 s?')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change interval' }).at(-1))
+    expect(state.mutate.mock.calls[0][0].config).toEqual({ poll_interval_s: 15 })
+  })
+
+  describe('an open confirmation follows its control', () => {
+    const last = () => screen.getByRole('dialog').querySelector('button:last-child')
+    const reopen = (ui, change) => { change(); ui.rerender(<SystemConfigPage />) }
+    const blocked = (reason) => {
+      expect(last().disabled).toBe(true)
+      expect(within(screen.getByRole('dialog')).getByText(reason)).toBeTruthy()
+      fireEvent.click(last())
+      expect(state.mutate).not.toHaveBeenCalled()
+    }
+
+    it('interval: not without permission, and again with it', () => {
+      const ui = render(<SystemConfigPage />)
+      fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Change interval' }))
+      reopen(ui, () => { state.role = 'eu' })
+      expect(screen.getByText('Change reporting interval to 15 s?')).toBeTruthy()
+      blocked("Your role (eu) can't perform this action.")
+      reopen(ui, () => { state.role = 'admin' })
+      fireEvent.click(last())
+      expect(state.mutate.mock.calls[0][0].config).toEqual({ poll_interval_s: 15 })
+    })
+
+    it('interval: still sent when the unit already reports it', () => {
+      const ui = render(<SystemConfigPage />)
+      fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Change interval' }))
+      reopen(ui, () => { state.shadow = { reported: { poll_interval_s: 15, firmware_version: '1.2.62' } } })
+      expect(last().disabled).toBe(false)
+    })
+
+    it('reboot: not without permission, nor on an image without the reboot guard', () => {
+      const image = (v) => () => { state.role = 'admin'; state.shadow = { reported: { firmware_version: v } } }
+      image('1.2.62')()
+      const ui = render(<SystemConfigPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'Reboot unit' }))
+      reopen(ui, image('1.2.57'))
+      blocked('Needs system image 1.2.62 or newer. TRUCK-001 is on 1.2.57.')
+      reopen(ui, () => { image('1.2.62')(); state.role = 'maint' })
+      blocked("Your role (maint) can't perform this action.")
+      reopen(ui, image('1.2.62'))
+      fireEvent.click(last())
+      expect(state.mutate.mock.calls[0][0].config).toEqual({ reboot: true })
+    })
   })
 
   it('does not re-send the same interval while it is still pending', () => {

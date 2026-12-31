@@ -63,4 +63,11 @@ describe('RemoteControlTab', () => {
     render(<RemoteControlTab tele={OFF} unit="APU-1" isDemo={false} />)
     expect(screen.getByRole('button', { name: /climate/i }).disabled).toBe(true)
   })
+
+  it('a unit that never reported cannot be started, only stopped', () => {
+    render(<RemoteControlTab tele={null} unit="APU-1" isDemo={false} />)
+    expect(screen.getByRole('button', { name: /climate/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /battery/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /stop/i }).disabled).toBe(false)
+  })
 })

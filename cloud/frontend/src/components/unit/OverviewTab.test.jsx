@@ -158,3 +158,55 @@ describe('OverviewTab', () => {
     expect(note.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
+
+// A unit with an APU-link report but no telemetry: latestWithLink gives { link }
+// when nothing was received in 24 hours.
+describe('OverviewTab with no telemetry', () => {
+  beforeEach(() => { mocks.shadow = null })
+  const link = (apu, ago) => ({ apu, since: null, heartbeat_ts: Date.now() - ago })
+  const banner = () => screen.getByRole('region', { name: 'Unit status' })
+
+  it.each([
+    ['ok', 'fresh', 5000], ['ok', 'old', 5 * 60000], ['down', 'old', 5 * 60000],
+  ])('link %s, %s heartbeat: says nothing has been received', (apu, _age, ago) => {
+    const onOpenTab = vi.fn()
+    renderTab({ link: link(apu, ago) }, { onOpenTab })
+    expect(within(banner()).getByRole('heading', { name: 'No recent data' })).toBeTruthy()
+    expect(within(banner()).getByText('No telemetry has been received from this unit recently.')).toBeTruthy()
+    expect(screen.queryByText(/last ones received/)).toBeNull()
+    fireEvent.click(within(banner()).getByRole('button', { name: 'View history' }))
+    expect(onOpenTab).toHaveBeenCalledWith('history')
+  })
+
+  it('never reported: the same banner, and the APU cannot be started', () => {
+    renderTab(null)
+    expect(within(banner()).getByRole('heading', { name: 'No recent data' })).toBeTruthy()
+    expect(within(banner()).getByText('No telemetry has been received from this unit recently.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start climate' }).disabled).toBe(true)
+    expect(screen.queryByText(/Waiting/)).toBeNull()
+  })
+
+  it('no answer yet: waits', () => {
+    renderTab(undefined)
+    expect(screen.getByText('Waiting for telemetry…')).toBeTruthy()
+    expect(screen.queryByText('No recent data')).toBeNull()
+  })
+
+  it('link down, fresh heartbeat: the silent APU still leads, without claiming old values', () => {
+    renderTab({ link: link('down', 5000) })
+    expect(within(banner()).getByRole('heading', { name: 'APU not answering' })).toBeTruthy()
+    expect(within(banner()).getByText(/APU controller is not answering/)).toBeTruthy()
+    expect(screen.queryByText(/last ones received/)).toBeNull()
+  })
+
+  it('keeps the last-received wording for a silent APU that has values', () => {
+    renderTab({ ...BASE, ts: Date.now() - 3600000, link: link('down', 5000) })
+    expect(within(banner()).getByText(/Values below are the last ones received/)).toBeTruthy()
+  })
+
+  it('shows a dash for the ignition, not Off', () => {
+    renderTab({ link: link('ok', 5000) })
+    const row = screen.getByText('Ignition').parentElement
+    expect(within(row).getByText('\u2014')).toBeTruthy()
+  })
+})
