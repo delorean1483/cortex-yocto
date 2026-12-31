@@ -141,7 +141,9 @@ terraform plan -out=tfplan
 Read the plan. Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
 routes, point-in-time recovery and deletion protection on existing tables, the
 daily keep-awake call (an EventBridge rule, its target and a Lambda permission),
-and in-place changes to the Cognito user pool and client.
+and in-place changes to the Cognito user pool and client. If `alert_from` is set,
+the pool change includes `email_configuration`: do the checks in
+[section 5](#5-account-emails-through-ses) before applying.
 
 > **Stop if the plan replaces or destroys anything, or changes anything not
 > listed above**, above all the InfluxDB server, a table, the user pool or the
@@ -317,6 +319,50 @@ while read -r email; do
   aws cognito-idp admin-enable-user --user-pool-id "$POOL_ID" --username "$email"
 done < ~/non-admins.txt
 ```
+
+---
+
+## 5. Account emails through SES
+
+When `alert_from` is set in `terraform.tfvars`, the next `terraform apply` also
+moves Cognito's emails (password reset codes) to SES, from that address.
+
+**Before that apply**, check that SES can send to anyone. Both must print `true`;
+use your `alert_domain` if you changed it:
+
+```bash
+export AWS_PROFILE=ecofleet AWS_REGION=us-east-1
+aws sesv2 get-account --query ProductionAccessEnabled
+aws sesv2 get-email-identity --email-identity goecofleet.com \
+  --query VerifiedForSendingStatus
+```
+
+> If the first is `false`, the account is in the SES sandbox: it only sends to
+> verified addresses, at most 200 emails a day, so people would get no reset
+> codes. Request production access and wait for it before applying.
+
+The plan must show the user pool as **updated in place**. The first time, Cognito
+creates a service-linked role to send with, so whoever applies needs
+`iam:CreateServiceLinkedRole`.
+
+**After the apply**, this must show `DEVELOPER` and your sender:
+
+```bash
+POOL_ID=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='ecofleet-prod-user-pool'].Id" --output text) &&
+aws cognito-idp describe-user-pool --user-pool-id "$POOL_ID" \
+  --query UserPool.EmailConfiguration
+```
+
+Then use **Forgot password?** on the sign-in page with your own account and check
+that the code arrives.
+
+**To go back**, clearing `alert_from` is not enough: it returns alerts to the SNS
+topic, but Terraform leaves the pool on SES and shows no change for it. After
+applying that, open the pool in the Cognito console, go to **Authentication
+methods**, edit **Email configuration** and choose **Send email with Amazon
+Cognito**. Don't use `aws cognito-idp update-user-pool` for this: it resets every
+setting you leave out.
 
 ---
 
