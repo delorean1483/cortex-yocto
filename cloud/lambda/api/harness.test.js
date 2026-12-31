@@ -12,13 +12,22 @@
 //     influxRows: (query) => rows,                     // default: no rows
 //     shadows: { 'TRUCK-001': { state: { reported } } },
 //     ddbPageSize: 2,                                  // default: one page
+//     demoUnits: true,                                 // default: off
 //   });
 //   const { status, body, raw } = await api.call('GET /fleet/units/{unit}/latest', {
 //     as: 'a@x.com', path: { unit: 'TRUCK-001' }, query: { start: '-1h' }, body: {} });
 //
-// Anything the fakes don't support makes call() reject, even when api.js catches
-// the error, so a test can't pass on a reply that only came from the harness.
+// Failures: an influxRows that throws is an InfluxDB outage. failDdb and
+// failCognito return a function that undoes them, so a test can retry:
+//   api.failDdb(TABLES.users);                 // every command on the table
+//   api.failDdb(TABLES.users, 'PutCommand');   // only this one
+//   const undo = api.failCognito('AdminDeleteUserCommand', 'InternalErrorException');
+//
+// Anything the fakes don't support, or an assertion that fails in influxRows,
+// makes call() reject even when api.js catches the error, so a test can't pass on
+// a reply that only came from the harness.
 const { AsyncLocalStorage } = require('node:async_hooks');
+const v8 = require('node:v8');
 const { SecretsManagerClient } = require('@aws-sdk/client-secrets-manager');
 const { CognitoIdentityProviderClient } = require('@aws-sdk/client-cognito-identity-provider');
 const { IoTDataPlaneClient } = require('@aws-sdk/client-iot-data-plane');
@@ -26,6 +35,7 @@ const { DynamoDBDocumentClient } = require('@aws-sdk/lib-dynamodb');
 const { marshall, unmarshall } = require('@aws-sdk/util-dynamodb');
 const { InfluxDB } = require('@influxdata/influxdb-client');
 const jwt = require('jsonwebtoken');
+const demo = require('./demo');
 
 const TABLES = {
   users:       'ecofleet-prod-users',
@@ -38,7 +48,7 @@ const JWT_SECRET = 'test-jwt-secret';
 const RESET_CODE = '123456';
 const SECRETS = { 'test-jwt-arn': JWT_SECRET, 'test-influx-arn': 'test-influx-token' };
 
-// api.js reads these when it is loaded.
+// Pinned here, so the shell's own values can't change a result.
 Object.assign(process.env, {
   AWS_REGION: 'us-east-1',
   JWT_SECRET_ARN: 'test-jwt-arn',
@@ -51,12 +61,17 @@ Object.assign(process.env, {
   FLEETS_TABLE: TABLES.fleets,
   LOCATIONS_TABLE: TABLES.locations,
   MAINTENANCE_TABLE: TABLES.maintenance,
+  OTA_BUCKET: 'test-ota-bucket',
+  DEMO_UNITS: 'off',
 });
 
 // ── Shared by the fakes ───────────────────────────────────────────────────────
 // One store per handler run: { world, misuse }. It tells the shared prototypes
 // which makeApi() a call belongs to.
 const run = new AsyncLocalStorage();
+
+// v8 rather than structuredClone, which turns a Buffer into a Uint8Array.
+const snapshot = (value) => v8.deserialize(v8.serialize(value));
 
 const awsError = (name, message = name) => Object.assign(new Error(message), { name });
 
@@ -275,12 +290,11 @@ const DDB = {
   },
 };
 
-function sendDdb(command, input, world) {
-  if (!KEYS[input.TableName]) throw unsupported(`unknown table ${input.TableName}`);
-  if (world.failedTables.has(input.TableName)) {
-    throw awsError('InternalServerError', `${input.TableName} is failing`);
-  }
-  return command(input, world);
+function ddbFailure(name, input, world) {
+  const { TableName: table } = input;
+  if (!KEYS[table]) throw unsupported(`unknown table ${table}`);
+  const failing = world.ddbFailures.some((f) => f.table === table && (!f.command || f.command === name));
+  return failing ? awsError('InternalServerError', `${name} on ${table} is failing`) : null;
 }
 
 // ── Cognito ───────────────────────────────────────────────────────────────────
@@ -416,6 +430,11 @@ const COGNITO = {
   },
 };
 
+function cognitoFailure(name, input, world) {
+  const failure = world.cognitoFailures.find((f) => f.command === name);
+  return failure ? awsError(failure.errorName, `${name} is failing`) : null;
+}
+
 // ── IoT shadows ───────────────────────────────────────────────────────────────
 const THING_PREFIX = 'gobi-apu-';
 const payloadOf = (doc) => ({ payload: Buffer.from(JSON.stringify(doc)) });
@@ -431,12 +450,16 @@ function mergeState(into, from) {
 }
 
 const IOT = {
-  GetThingShadowCommand({ thingName }, { shadows }) {
+  GetThingShadowCommand(input, { shadows }) {
+    only('GetThingShadow', input, ['thingName']);
+    const { thingName } = input;
     const doc = shadows.get(thingName);
     if (!doc) throw awsError('ResourceNotFoundException', `No shadow exists with name: '${thingName}'`);
     return payloadOf(doc);
   },
-  UpdateThingShadowCommand({ thingName, payload }, { shadows }) {
+  UpdateThingShadowCommand(input, { shadows }) {
+    only('UpdateThingShadow', input, ['thingName', 'payload']);
+    const { thingName, payload } = input;
     const change = JSON.parse(Buffer.from(payload).toString('utf8'));
     const old = shadows.get(thingName);
     const doc = { ...old, state: mergeState({ ...old?.state }, change.state), version: (old?.version || 0) + 1 };
@@ -459,28 +482,48 @@ Object.getPrototypeOf(DynamoDBDocumentClient.prototype).send = async function se
   throw unsupported(`no fake for ${this.constructor.name} ${command.constructor.name}`);
 };
 
-function fake(Client, commands, callsKey, handle = (command, input, world) => command(input, world)) {
+// `failure` returns the error for a failure the test injected, or null.
+function fake(Client, commands, callsKey, failure = () => null) {
   Client.prototype.send = async function send(command) {
     const name = command.constructor.name;
     const world = currentWorld(name);
-    if (callsKey) world.calls[callsKey].push({ command: name, input: command.input });
+    if (callsKey) world.calls[callsKey].push({ command: name, input: snapshot(command.input) });
     if (!Object.hasOwn(commands, name)) throw unsupported(`no fake for ${Client.name} ${name}`);
-    return handle(commands[name], command.input, world);
+    const injected = failure(name, command.input, world);
+    if (injected) throw injected;
+    return commands[name](command.input, world);
   };
 }
-fake(DynamoDBDocumentClient, DDB, 'ddb', sendDdb);
-fake(CognitoIdentityProviderClient, COGNITO, 'cognito');
+fake(DynamoDBDocumentClient, DDB, 'ddb', ddbFailure);
+fake(CognitoIdentityProviderClient, COGNITO, 'cognito', cognitoFailure);
 fake(IoTDataPlaneClient, IOT, 'iot');
 fake(SecretsManagerClient, SECRETS_MANAGER);
 
-InfluxDB.prototype.getQueryApi = () => ({
-  collectRows: async (query) => {
-    const world = currentWorld('InfluxDB query');
-    world.calls.influx.push(String(query));
-    return world.influxRows(String(query)) ?? [];
-  },
+async function collectRows(query, ...rest) {
+  const world = currentWorld('InfluxDB query');
+  if (rest.length) throw unsupported('InfluxDB collectRows with a row mapper');
+  world.calls.influx.push(String(query));
+  try {
+    return (await world.influxRows(String(query))) ?? [];
+  } catch (e) {
+    if (e?.code === 'ERR_ASSERTION') run.getStore().misuse ??= e;
+    throw e;
+  }
+}
+InfluxDB.prototype.getQueryApi = () => new Proxy({ collectRows }, {
+  get: (api, method) => api[method] ?? (() => { throw unsupported(`no fake for InfluxDB ${String(method)}`); }),
 });
 InfluxDB.prototype.getWriteApi = () => { throw unsupported('no fake for InfluxDB writes'); };
+
+// demo.js reads DEMO_UNITS on every call. The calls are synchronous, so each one
+// can have its own instance's setting even while handlers overlap.
+for (const name of ['demoEnabled', 'listDemoUnits']) {
+  const original = demo[name];
+  demo[name] = () => {
+    process.env.DEMO_UNITS = run.getStore()?.world.demoUnits ? 'on' : 'off';
+    try { return original(); } finally { process.env.DEMO_UNITS = 'off'; }
+  };
+}
 
 // ── The API ───────────────────────────────────────────────────────────────────
 // An API Gateway HTTP API (payload v2) event. pathParameters are decoded.
@@ -520,16 +563,27 @@ function loadHandler() {
 
 function makeWorld({
   users = [], units = [], fleets = [], cognitoUsers = [],
-  influxRows = () => [], shadows = {}, ddbPageSize = Infinity,
+  influxRows = () => [], shadows = {}, ddbPageSize = Infinity, demoUnits = false,
 } = {}) {
   return {
     db: makeTables({ [TABLES.users]: users, [TABLES.units]: units, [TABLES.fleets]: fleets }),
     ddbPageSize,
-    failedTables: new Set(),
+    demoUnits,
+    ddbFailures: [],
+    cognitoFailures: [],
     cognitoUsers: cognitoUsers.map(cognitoUser),
     influxRows,
     shadows: new Map(Object.entries(shadows).map(([unit, doc]) => [THING_PREFIX + unit, structuredClone(doc)])),
     calls: { influx: [], iot: [], ddb: [], cognito: [] },
+  };
+}
+
+// Adds a failure and returns the function that removes it again.
+function inject(failures, failure) {
+  failures.push(failure);
+  return () => {
+    const at = failures.indexOf(failure);
+    if (at >= 0) failures.splice(at, 1);
   };
 }
 
@@ -568,9 +622,15 @@ function makeApi(options = {}) {
   // put(table, item), delete(table, key), items(table).
   return {
     call, invoke, calls: world.calls, db: world.db,
-    failDdb: (table) => {
+    failDdb: (table, command) => {
       if (!KEYS[table]) throw new Error(`harness: unknown table ${table}`);
-      world.failedTables.add(table);
+      if (command && !Object.hasOwn(DDB, command)) throw new Error(`harness: unknown command ${command}`);
+      return inject(world.ddbFailures, { table, command });
+    },
+    failCognito: (command, errorName) => {
+      if (!Object.hasOwn(COGNITO, command)) throw new Error(`harness: unknown command ${command}`);
+      if (!errorName) throw new Error('harness: failCognito needs an error name');
+      return inject(world.cognitoFailures, { command, errorName });
     },
   };
 }
@@ -583,6 +643,7 @@ async function selfCheck() {
   const { S3Client, ListObjectsV2Command } = require('@aws-sdk/client-s3');
   const { GetCommand, PutCommand, UpdateCommand, ScanCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
   const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+  const { GetThingShadowCommand, UpdateThingShadowCommand } = require('@aws-sdk/client-iot-data-plane');
 
   let failed = 0;
   const check = async (name, fn) => {
@@ -591,6 +652,19 @@ async function selfCheck() {
   };
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'us-east-1' }));
   const sendIn = (world, command, client = ddb) => run.run({ world, misuse: null }, () => client.send(command));
+  // Runs fn as part of a handler run and returns the misuse it recorded.
+  const misuseIn = async (world, fn) => {
+    const store = { world, misuse: null };
+    await run.run(store, async () => { try { await fn(); } catch { /* as api.js might */ } });
+    return store.misuse;
+  };
+  // Runs fn without the line api.js logs for a 500.
+  const muted = async (fn) => {
+    const original = console.error;
+    console.error = () => {};
+    try { return await fn(); } finally { console.error = original; }
+  };
+  const admin = { email: 'a@x.com', role: 'admin' };
   const A1 = { unit: 'A1', fleet_id: 'A' };
   const TableName = TABLES.units;
   const setFleet = (extra) => new UpdateCommand({
@@ -605,12 +679,92 @@ async function selfCheck() {
   });
 
   await check('call() rejects on something unsupported even though api.js answers 500', async () => {
-    const quiet = console.error;
-    console.error = () => {};
-    try {
-      const api = makeApi({ users: [{ email: 'a@x.com', role: 'admin' }] });
-      await assert.rejects(api.call('GET /fleet/releases', { as: 'a@x.com' }), /no fake for S3Client/);
-    } finally { console.error = quiet; }
+    const api = makeApi({ users: [admin] });
+    await muted(() => assert.rejects(api.call('GET /fleet/releases', { as: admin.email }), /no fake for S3Client/));
+  });
+
+  await check('InfluxDB: anything but collectRows(query) is refused', async () => {
+    const world = makeWorld();
+    const queryApi = () => new InfluxDB({ url: 'http://127.0.0.1:1', token: 't' }).getQueryApi('o');
+    for (const method of ['iterateRows', 'queryRows', 'queryRaw', 'collectLines']) {
+      assert.match(String(await misuseIn(world, () => queryApi()[method]('q'))), new RegExp(`InfluxDB ${method}`));
+    }
+    assert.match(String(await misuseIn(world, () => queryApi().collectRows('q', () => {}))), /row mapper/);
+    assert.equal(await misuseIn(world, () => queryApi().collectRows('q')), null);
+  });
+
+  await check('InfluxDB: a failed assertion in influxRows fails the test, any other error is an outage', async () => {
+    const units = (influxRows) => muted(() =>
+      makeApi({ users: [admin], influxRows }).call('GET /fleet/units', { as: admin.email }));
+    await assert.rejects(units(() => assert.fail('wrong query')), /wrong query/);
+    await assert.rejects(units(async () => assert.fail('wrong query')), /wrong query/);
+    assert.equal((await units(() => { throw new Error('influx is down'); })).status, 500);
+  });
+
+  await check('IoT: a parameter the fake would ignore is refused', async () => {
+    const world = makeWorld({ shadows: { A1: { state: {} } } });
+    const iot = new IoTDataPlaneClient({ region: 'us-east-1' });
+    const params = { thingName: 'gobi-apu-A1', payload: Buffer.from('{"state":{}}') };
+    for (const [Command, input] of [
+      [GetThingShadowCommand, { thingName: params.thingName }], [UpdateThingShadowCommand, params],
+    ]) {
+      assert.equal(await misuseIn(world, () => iot.send(new Command(input))), null);
+      const named = await misuseIn(world, () => iot.send(new Command({ ...input, shadowName: 'net' })));
+      assert.match(String(named), /does not support shadowName/);
+    }
+  });
+
+  await check('calls keep what was sent, whatever happens to the input later', async () => {
+    const world = makeWorld({ units: [A1] });
+    const input = { TableName, Key: { unit: 'A1' } };
+    await sendIn(world, new GetCommand(input));
+    input.Key.unit = 'changed';
+    assert.deepStrictEqual(world.calls.ddb, [{ command: 'GetCommand', input: { TableName, Key: { unit: 'A1' } } }]);
+    const iot = new IoTDataPlaneClient({ region: 'us-east-1' });
+    const payload = Buffer.from('{"state":{"desired":{"a":1}}}');
+    await sendIn(world, new UpdateThingShadowCommand({ thingName: 'gobi-apu-A1', payload }), iot);
+    payload.fill(0);
+    assert.deepStrictEqual(JSON.parse(world.calls.iot[0].input.payload), { state: { desired: { a: 1 } } });
+  });
+
+  await check('failDdb fails a table, or one command on it, until undone', async () => {
+    const api = makeApi({ users: [admin] });
+    const read = () => muted(() => api.call('GET /fleet/me/alerts', { as: admin.email }));
+    const write = () => muted(() => api.call('PUT /fleet/me/alerts', { as: admin.email, body: { email_alerts: true } }));
+    const statuses = async () => [(await read()).status, (await write()).status];
+    const undoWrite = api.failDdb(TABLES.users, 'UpdateCommand');
+    assert.deepStrictEqual(await statuses(), [200, 500]);
+    assert.deepStrictEqual(api.db.items(TABLES.users), [admin]);
+    const undoTable = api.failDdb(TABLES.users);
+    assert.deepStrictEqual(await statuses(), [500, 500]);
+    undoTable();
+    assert.deepStrictEqual(await statuses(), [200, 500]);
+    undoWrite();
+    assert.deepStrictEqual(await statuses(), [200, 200]);
+    assert.throws(() => api.failDdb('nope'), /unknown table/);
+    assert.throws(() => api.failDdb(TABLES.users, 'Update'), /unknown command/);
+  });
+
+  await check('failCognito fails one command with the given error until undone', async () => {
+    const api = makeApi({ users: [admin], cognitoUsers: [{ email: 'b@x.com', password: 'p' }] });
+    const remove = () => muted(() =>
+      api.call('DELETE /fleet/users/{email}', { as: admin.email, path: { email: 'b@x.com' } }));
+    const undo = api.failCognito('AdminDeleteUserCommand', 'TooManyRequestsException');
+    assert.equal((await remove()).status, 500);
+    assert.equal((await api.call('POST /auth/login', { body: { email: 'b@x.com', password: 'p' } })).status, 200);
+    undo();
+    assert.equal((await remove()).status, 200);
+    api.failCognito('AdminDeleteUserCommand', 'UserNotFoundException');
+    assert.equal((await remove()).status, 404);
+    assert.throws(() => api.failCognito('AdminDeleteUser', 'X'), /unknown command/);
+    assert.throws(() => api.failCognito('AdminDeleteUserCommand'), /error name/);
+  });
+
+  await check('demo units are off unless this API turns them on', async () => {
+    const [on, off] = [makeApi({ users: [admin], demoUnits: true }), makeApi({ users: [admin] })];
+    const demoCount = async (api) =>
+      (await api.call('GET /fleet/units', { as: admin.email })).body.units.filter((u) => u.demo).length;
+    assert.deepStrictEqual(await Promise.all([on, off, on, off].map(demoCount)), [3, 0, 3, 0]);
   });
 
   await check('unsupported or invalid DynamoDB requests are refused', async () => {
@@ -672,7 +826,8 @@ async function selfCheck() {
     assert.ok(units.body.units.some((u) => u.unit === 'A1'));
     assert.deepStrictEqual([one.calls.influx.length, two.calls.influx.length], [1, 0]);
     const history = (api) => api.call('GET /fleet/units/{unit}/maintenance', { as: email, path: { unit: 'A1' } });
-    assert.equal((await history(one)).status, 200);
+    const replies = await muted(() => Promise.all([history(one), history(two)]));
+    assert.deepStrictEqual(replies.map((res) => res.status), [200, 500]);
   });
 
   await check('events look like API Gateway v2', async () => {
