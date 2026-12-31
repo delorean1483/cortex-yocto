@@ -28,6 +28,7 @@
 // makes call() reject even when api.js catches the error, so a test can't pass on
 // a reply that only came from the harness.
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { isDeepStrictEqual } = require('node:util');
 const v8 = require('node:v8');
 const { SecretsManagerClient } = require('@aws-sdk/client-secrets-manager');
 const { CognitoIdentityProviderClient } = require('@aws-sdk/client-cognito-identity-provider');
@@ -174,12 +175,19 @@ function checkKey(table, key) {
   checkKeySize(key[attrs[0]]);
 }
 
+// attribute_exists(a), attribute_not_exists(a) and `a = :v`, joined by AND.
 function checkCondition(expression, scope, item) {
   if (expression === undefined) return;
-  const m = /^(attribute_exists|attribute_not_exists)\(\s*(#?\w+)\s*\)$/.exec(expression.trim());
-  if (!m) throw unsupported(`ConditionExpression ${expression}`);
-  const exists = !!item && Object.hasOwn(item, scope.name(m[2]));
-  if (exists !== (m[1] === 'attribute_exists')) {
+  const has = (name) => !!item && Object.hasOwn(item, name);
+  const results = expression.trim().split(' AND ').map((term) => {
+    const existence = /^(attribute_exists|attribute_not_exists)\(\s*(#?\w+)\s*\)$/.exec(term);
+    if (existence) return has(scope.name(existence[2])) === (existence[1] === 'attribute_exists');
+    const equal = /^(#?\w+)\s*=\s*(:\w+)$/.exec(term);
+    if (!equal) throw unsupported(`ConditionExpression ${expression}`);
+    const [name, value] = [scope.name(equal[1]), scope.value(equal[2])];
+    return has(name) && isDeepStrictEqual(item[name], value);
+  });
+  if (results.includes(false)) {
     throw awsError('ConditionalCheckFailedException', 'The conditional request failed');
   }
 }
@@ -234,14 +242,16 @@ const DDB = {
   },
 
   PutCommand(input, { db }) {
-    only('Put', input, ['TableName', 'Item', 'ConditionExpression', 'ExpressionAttributeNames']);
-    const { TableName: table, Item } = input;
+    only('Put', input, ['TableName', 'Item', 'ConditionExpression', 'ExpressionAttributeNames', 'ReturnValues']);
+    const { TableName: table, Item, ReturnValues = 'NONE' } = input;
+    if (!['NONE', 'ALL_OLD'].includes(ReturnValues)) throw unsupported(`Put ReturnValues ${ReturnValues}`);
     checkKey(table, Object.fromEntries(KEYS[table].map((k) => [k, Item[k]])));
+    const old = db.get(table, Item);
     const scope = expressionScope(input);
-    checkCondition(input.ConditionExpression, scope, db.get(table, Item));
+    checkCondition(input.ConditionExpression, scope, old);
     scope.done();
     db.put(table, Item);
-    return {};
+    return ReturnValues === 'ALL_OLD' && old ? { Attributes: old } : {};
   },
 
   DeleteCommand(input, { db }) {
@@ -700,9 +710,9 @@ async function selfCheck() {
   };
   // Runs fn without the line api.js logs for a 500.
   const muted = async (fn) => {
-    const original = console.error;
-    console.error = () => {};
-    try { return await fn(); } finally { console.error = original; }
+    const { log, error } = console;
+    console.log = console.error = () => {};
+    try { return await fn(); } finally { Object.assign(console, { log, error }); }
   };
   const admin = { email: 'a@x.com', role: 'admin' };
   const A1 = { unit: 'A1', fleet_id: 'A' };
@@ -812,12 +822,30 @@ async function selfCheck() {
     assert.equal((await api.call('POST /auth/login', { body: { email: 'b@x.com', password: 'p' } })).status, 200);
     undo();
     assert.equal((await remove()).status, 200);
-    api.failCognito('AdminSetUserPasswordCommand', 'UserNotFoundException');
-    assert.equal((await api.call('POST /fleet/users/{email}/password', {
-      as: admin.email, path: { email: 'b@x.com' }, body: { password: 'p' },
-    })).status, 404);
+    api.failCognito('AdminDeleteUserCommand', 'UserNotFoundException');
+    assert.equal((await remove()).status, 404);
     assert.throws(() => api.failCognito('AdminDeleteUser', 'X'), /unknown command/);
     assert.throws(() => api.failCognito('AdminDeleteUserCommand'), /error name/);
+  });
+
+  await check('a condition is checked term by term, and other forms are refused', async () => {
+    const item = { email: 'b@x.com', role: 'eu', units: ['A1', 'A2'] };
+    const holds = (expression, values = {}) => {
+      const scope = expressionScope({ ExpressionAttributeNames: { '#r': 'role' }, ExpressionAttributeValues: values });
+      try { checkCondition(expression, scope, item); return true; }
+      catch (e) { if (e.name !== 'ConditionalCheckFailedException') throw e; return false; }
+    };
+    assert.equal(holds('attribute_exists(email) AND #r = :r', { ':r': 'eu' }), true);
+    assert.equal(holds('attribute_exists(email) AND #r = :r', { ':r': 'fm' }), false);
+    assert.equal(holds('attribute_exists(fleet_id) AND #r = :r', { ':r': 'eu' }), false);
+    assert.equal(holds('units = :u AND attribute_not_exists(fleet_id)', { ':u': ['A1', 'A2'] }), true);
+    assert.equal(holds('units = :u', { ':u': ['A2', 'A1'] }), false);
+    assert.equal(holds('fleet_id = :f', { ':f': 'A' }), false);
+    assert.throws(() => holds('role = :r', { ':r': 'eu' }), /reserved keyword/);
+    assert.throws(() => holds('#r = :missing'), /not defined/);
+    for (const expression of ['#r <> :r', '#r = :r OR #r = :r', 'NOT #r = :r', '(#r = :r)', ':r = #r', 'size(units) = :r', '#r = :r AND ', '']) {
+      assert.throws(() => holds(expression, { ':r': 'eu' }), /ConditionExpression/, expression);
+    }
   });
 
   await check('demo units are off unless this API turns them on', async () => {
@@ -834,7 +862,8 @@ async function selfCheck() {
       [new GetCommand({ TableName, Key: { unit: 'A1' }, ProjectionExpression: 'unit' }), /does not support/],
       [new GetCommand({ TableName, Key: { unit: '' } }), /key element/],
       [new PutCommand({ TableName, Item: { ...A1, note: undefined } }), /undefined/],
-      [new PutCommand({ TableName, Item: A1, ConditionExpression: 'fleet_id = :f' }), /ConditionExpression/],
+      [new PutCommand({ TableName, Item: A1, ConditionExpression: 'fleet_id <> :f' }), /ConditionExpression/],
+      [new PutCommand({ TableName, Item: A1, ReturnValues: 'UPDATED_OLD' }), /harness: Put ReturnValues/],
       [setFleet({ UpdateExpression: 'SET fleet_id = if_not_exists(fleet_id, :f)' }), /harness: SET/],
       [setFleet({ UpdateExpression: 'ADD hits :f' }), /UpdateExpression/],
       [setFleet({ UpdateExpression: 'SET fleet_id = :f' }), /unused/],

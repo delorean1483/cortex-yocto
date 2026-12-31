@@ -71,6 +71,19 @@ const writes = (api) => api.calls.ddb.filter((c) => /^(Put|Update|Delete)/.test(
 const login = (api, email, password) => run(api, 'POST /auth/login', { as: undefined, body: { email, password } });
 const SERVER_ERROR = 'Internal server error';
 
+// Runs `change` once, just after the next read of an item in the table.
+function afterNextRead(api, table, change) {
+  const { get } = api.db;
+  api.db.get = (...args) => {
+    const item = get(...args);
+    if (args[0] === table) {
+      api.db.get = get;
+      change();
+    }
+    return item;
+  };
+}
+
 (async () => {
   // ── Fleets ──────────────────────────────────────────────────────────────────
   await check('fleets: listed on every page, sorted, without who made them', async () => {
@@ -144,6 +157,19 @@ const SERVER_ERROR = 'Internal server error';
     assert.deepStrictEqual([unitItem(api, 'N1'), writes(api)], [UNITS[0], []]);
   });
 
+  await check('assign: the old fleet logged is the one the write replaced', async () => {
+    for (const [fleet_id, logged] of [
+      ['SOUTH', [{ audit: true, action: 'assign_unit', by: ADMIN, target: 'N1', old: 'WEST', new: 'SOUTH' }]],
+      [null, [{ audit: true, action: 'assign_unit', by: ADMIN, target: 'N1', old: 'WEST', new: null }]],
+      ['WEST', []], // already moved there by someone else
+    ]) {
+      const api = world({ fleets: [...FLEETS, { fleet_id: 'WEST', name: 'West' }] });
+      afterNextRead(api, TABLES.units, () => api.db.put(TABLES.units, { unit: 'N1', fleet_id: 'WEST' }));
+      const res = await assign(api, 'N1', { fleet_id });
+      assert.deepStrictEqual([res.status, res.audit], [200, logged], String(fleet_id));
+    }
+  });
+
   await check('assign: null deletes the item, and a second time changes nothing', async () => {
     const api = world();
     const res = await assign(api, 'N1', { fleet_id: null });
@@ -186,6 +212,16 @@ const SERVER_ERROR = 'Internal server error';
     assert.equal((await login(api, 'new@x.com', PASSWORD)).status, 200);
   });
 
+  await check('create user: a record left without an account is replaced, and logged as old', async () => {
+    const api = world();
+    api.db.put(TABLES.users, { email: 'new@x.com', role: 'admin', email_alerts: true });
+    const res = await createUser(api, NEW_USER);
+    assert.equal(res.status, 201);
+    assert.equal(record(api, 'new@x.com').email_alerts, undefined);
+    audited(res, { action: 'create_user', target: 'new@x.com',
+      old: { role: 'admin', fleet_id: null, units: [] }, new: { role: 'eu', fleet_id: 'NORTH', units: ['N1'] } });
+  });
+
   await check('create user: a role without a fleet or units stores neither', async () => {
     const api = world();
     await createUser(api, { email: 'boss@x.com', password: PASSWORD, role: 'admin' });
@@ -198,7 +234,7 @@ const SERVER_ERROR = 'Internal server error';
   await check('create user: a bad request is a 400 with no Cognito call and no write', async () => {
     const api = world();
     for (const bad of [
-      { email: undefined }, { email: 7 }, { email: ' ' }, { email: 'no-at-sign' }, { email: 'a b@x.com' },
+      { email: undefined }, { email: 7 }, { email: ' ' }, { email: 'no-at-sign' }, { email: 'a b@x.com' }, { email: 'a%41@x.com' },
       { password: undefined }, { password: '' }, { password: 7 },
       { role: undefined }, { role: 'boss' }, { fleet_id: undefined }, { fleet_id: 'WEST' },
       { units: ['S1'] }, { units: ['U1'] }, { units: 'N1' }, { role: 'fm' }, { role: 'admin' },
@@ -364,6 +400,37 @@ const SERVER_ERROR = 'Internal server error';
     }
   });
 
+  await check('patch: access that changed since it was read is a 409 and stays', async () => {
+    const FM = { email: DRIVER, role: 'fm', fleet_id: 'NORTH' };
+    for (const [stored, meanwhile, body] of [
+      [FM, DRIVER_RECORD, { fleet_id: 'SOUTH' }],                                    // demoted
+      [FM, { ...FM, fleet_id: 'WEST' }, { role: 'maint' }],
+      [FM, { ...FM, units: ['N1'] }, { role: 'maint' }],                             // units appear
+      [DRIVER_RECORD, { ...DRIVER_RECORD, units: ['N1', 'N2'] }, { units: [] }],
+      [{ email: DRIVER }, { email: DRIVER, role: 'eu' }, { role: 'fm', fleet_id: 'NORTH' }],
+    ]) {
+      const api = world({ users: [{ email: ADMIN, role: 'admin' }, stored] });
+      afterNextRead(api, TABLES.fleets, () => api.db.put(TABLES.users, meanwhile));
+      refused(await patchUser(api, DRIVER, body), 409, 'This user just changed. Try again.', JSON.stringify(body));
+      assert.deepStrictEqual(record(api, DRIVER), meanwhile);
+    }
+  });
+
+  await check('patch: a change to anything but the access does not get in the way', async () => {
+    const api = world();
+    afterNextRead(api, TABLES.fleets, () => api.db.put(TABLES.users, { ...DRIVER_RECORD, email_alerts: false }));
+    assert.equal((await patchUser(api, DRIVER, { units: [] })).status, 200);
+    assert.deepStrictEqual(record(api, DRIVER), { ...DRIVER_RECORD, units: [], email_alerts: false });
+  });
+
+  await check('patch: an admin demoted during the request cannot take the role back', async () => {
+    const demoted = { email: ADMIN, role: 'fm', fleet_id: 'NORTH' };
+    const api = world();
+    afterNextRead(api, TABLES.users, () => api.db.put(TABLES.users, demoted));
+    refused(await patchUser(api, ADMIN, { role: 'admin' }), 400, "You can't change your own role");
+    assert.deepStrictEqual(record(api, ADMIN), demoted);
+  });
+
   await check('patch: a failed read or write is a 500 and changes nothing', async () => {
     for (const fail of [
       (api) => api.failDdb(TABLES.fleets),
@@ -392,7 +459,9 @@ const SERVER_ERROR = 'Internal server error';
   await check('delete: the record goes first, and a second delete finishes after a Cognito failure', async () => {
     const api = world();
     const undo = api.failCognito('AdminDeleteUserCommand', 'InternalErrorException');
-    refused(await deleteUser(api, DRIVER), 500, SERVER_ERROR);
+    const first = await deleteUser(api, DRIVER);
+    assert.deepStrictEqual([first.status, first.body], [500, { error: SERVER_ERROR }]);
+    audited(first, { action: 'delete_user', target: DRIVER, old: DRIVER_ACCESS, new: null });
     assert.equal(record(api, DRIVER), null);
     undo();
     const res = await deleteUser(api, DRIVER);
@@ -408,16 +477,14 @@ const SERVER_ERROR = 'Internal server error';
     assert.deepStrictEqual([record(api, DRIVER), cognitoCalls(api)], [DRIVER_RECORD, []]);
   });
 
-  await check('delete: a record with no account is removed; with neither it succeeds and logs nothing', async () => {
+  await check('delete: a record with no account is removed; with neither it is a 404', async () => {
     const api = world();
     api.db.put(TABLES.users, { email: 'left@x.com', role: 'fm', fleet_id: 'NORTH' });
     const res = await deleteUser(api, 'left@x.com');
     assert.deepStrictEqual([res.status, record(api, 'left@x.com')], [200, null]);
     audited(res, { action: 'delete_user', target: 'left@x.com',
       old: { role: 'fm', fleet_id: 'NORTH', units: [] }, new: null });
-    const again = await deleteUser(api, 'left@x.com');
-    assert.deepStrictEqual([again.status, again.audit], [200, []]);
-    assert.equal(again.body.message, 'There was no such user.');
+    refused(await deleteUser(api, 'left@x.com'), 404, 'User not found');
   });
 
   await check('delete: not your own account, whatever the case of the email', async () => {
@@ -443,6 +510,16 @@ const SERVER_ERROR = 'Internal server error';
     refused(await patchUser(api, '1b2c-3d4e', { role: 'admin' }), 400, message);
     refused(await deleteUser(api, '1b2c-3d4e'), 400, message);
     refused(await setPassword(api, '1b2c-3d4e', PASSWORD), 400, message);
+    assert.deepStrictEqual([cognitoCalls(api), writes(api)], [[], []]);
+  });
+
+  await check('a path email that cannot be decoded is a 400', async () => {
+    const api = world();
+    for (const email of ['50%@x.com', '%zz@x.com']) {
+      refused(await patchUser(api, email, { role: 'admin' }), 400, 'email is not valid');
+      refused(await deleteUser(api, email), 400, 'email is not valid');
+      refused(await setPassword(api, email, PASSWORD), 400, 'email is not valid');
+    }
     assert.deepStrictEqual([cognitoCalls(api), writes(api)], [[], []]);
   });
 

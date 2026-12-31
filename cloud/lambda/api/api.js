@@ -645,7 +645,9 @@ async function listSignIns() {
 // The {email} in the path, as sent. Cognito also takes an account's id as its
 // username, which would get past the checks on the email, so only an email will do.
 function pathEmail(event) {
-  const email = decodeURIComponent((event.pathParameters || {}).email || '');
+  let email;
+  try { email = decodeURIComponent((event.pathParameters || {}).email || ''); }
+  catch { throw new ApiError(400, 'email is not valid'); }
   if (!email.includes('@')) throw new ApiError(400, 'email path parameter required');
   return email;
 }
@@ -685,7 +687,8 @@ async function handleCreateUser(event, access) {
   const { password } = body;
   const email = typedEmail(body.email);
   if (!email) return err(400, 'email required');
-  if (!/^[^\s@]+@[^\s@]+$/.test(email)) return err(400, 'email is not valid');
+  // No %, because the {email} in a path is decoded and could then name someone else.
+  if (!/^[^\s@%]+@[^\s@%]+$/.test(email)) return err(400, 'email is not valid');
   if (typeof password !== 'string' || !password) return err(400, 'password required');
   const next = await plannedAccess(null, body);
 
@@ -706,6 +709,7 @@ async function handleCreateUser(event, access) {
   }
 
   // The account is this request's own from here on, so a failure removes it.
+  let replaced; // a record left behind without an account
   try {
     // Make permanent so no FORCE_CHANGE_PASSWORD challenge on first login
     await cognito.send(new AdminSetUserPasswordCommand({
@@ -714,16 +718,17 @@ async function handleCreateUser(event, access) {
       Password:   password,
       Permanent:  true,
     }));
-    await ddb.send(new PutCommand({
+    ({ Attributes: replaced } = await ddb.send(new PutCommand({
       TableName: USERS_TABLE,
       Item: { email, ...accessAttributes(next), created_by: access.email, created_at: Date.now() },
-    }));
+      ReturnValues: 'ALL_OLD',
+    })));
   } catch (e) {
     await undoCreateUser(email);
     return refusedSignIn(e);
   }
 
-  audit(access, 'create_user', email, null, next);
+  audit(access, 'create_user', email, storedAccess(replaced), next);
   return resp(201, { email, ...next, message: 'User created.' });
 }
 
@@ -799,16 +804,16 @@ async function handleSetUserPassword(event, access) {
 // DELETE /fleet/users/{email}  (admin only)
 // The record goes first: it is what gives access, and a token already issued
 // lasts an hour. If the account then can't be deleted, the same request again
-// finishes the job.
+// finishes the job. Each request logs what it removed.
 async function handleDeleteUser(event, access) {
   const email = pathEmail(event);
   if (isOwnEmail(access, email)) return err(400, 'Cannot delete your own account');
 
   const record = await deleteUserRecord(email);
+  if (record) audit(access, 'delete_user', email, storedAccess(record), null);
   const hadSignIn = await deleteSignIn(email);
-  if (!record && !hadSignIn) return resp(200, { email, message: 'There was no such user.' });
-
-  audit(access, 'delete_user', email, storedAccess(record), null);
+  if (!record && !hadSignIn) return err(404, 'User not found');
+  if (!record) audit(access, 'delete_user', email, null, null);
   return resp(200, { email, message: 'User deleted.' });
 }
 
@@ -818,37 +823,50 @@ async function handleUpdateUser(event, access) {
   const body = jsonBody(event);
   if (['role', 'fleet_id', 'units'].every((field) => body[field] === undefined))
     return err(400, 'role, fleet_id or units required');
-  if (isOwnEmail(access, email) && body.role !== undefined && body.role !== access.role)
-    return err(400, "You can't change your own role");
+  const changesOwnRole = (role) =>
+    isOwnEmail(access, email) && body.role !== undefined && body.role !== role;
+  if (changesOwnRole(access.role)) return err(400, "You can't change your own role");
 
   if (!await signInExists(email)) return err(404, 'User not found');
   const current = await accessIo.getUser(email);
+  // Again with the role as it is now: someone may have changed it since.
+  if (changesOwnRole(current?.role)) return err(400, "You can't change your own role");
   const before = storedAccess(current);
   const next = await plannedAccess(current, body);
 
   if (!isDeepStrictEqual(before, next)) {
-    await updateUserAccess(email, next, !!current);
+    await updateUserAccess(email, current, next);
     audit(access, 'update_user', email, before, next);
   }
   return resp(200, { email, ...next, message: 'User updated.' });
 }
 
-// Writes only the access attributes. The condition keeps a user who is deleted
-// meanwhile from getting a record again.
-async function updateUserAccess(email, next, hasRecord) {
+// Writes only the access attributes, and only if they are still what `current`
+// (the item, or null) holds. `next` was worked out from those, so writing it over
+// another admin's change would undo that change.
+async function updateUserAccess(email, current, next) {
   const attributes = accessAttributes(next);
+  const all = ['role', 'fleet_id', 'units'];
   const fields = Object.keys(attributes);
-  const absent = ['fleet_id', 'units'].filter((field) => !fields.includes(field));
+  const absent = all.filter((f) => !fields.includes(f));
+  const stored = all.filter((f) => current?.[f] !== undefined);
   const list = (items, text) => items.map(text).join(', ');
+  const unchanged = [
+    current ? 'attribute_exists(email)' : 'attribute_not_exists(email)',
+    ...all.map((f) => (stored.includes(f) ? `#${f} = :old_${f}` : `attribute_not_exists(#${f})`)),
+  ].join(' AND ');
   try {
     await ddb.send(new UpdateCommand({
       TableName:                 USERS_TABLE,
       Key:                       { email },
       UpdateExpression:          `SET ${list(fields, (f) => `#${f} = :${f}`)}`
                                  + (absent.length ? ` REMOVE ${list(absent, (f) => `#${f}`)}` : ''),
-      ConditionExpression:       hasRecord ? 'attribute_exists(email)' : 'attribute_not_exists(email)',
-      ExpressionAttributeNames:  Object.fromEntries([...fields, ...absent].map((f) => [`#${f}`, f])),
-      ExpressionAttributeValues: Object.fromEntries(fields.map((f) => [`:${f}`, attributes[f]])),
+      ConditionExpression:       unchanged,
+      ExpressionAttributeNames:  Object.fromEntries(all.map((f) => [`#${f}`, f])),
+      ExpressionAttributeValues: Object.fromEntries([
+        ...fields.map((f) => [`:${f}`, attributes[f]]),
+        ...stored.map((f) => [`:old_${f}`, current[f]]),
+      ]),
     }));
   } catch (e) {
     if (e.name === 'ConditionalCheckFailedException')
@@ -902,15 +920,18 @@ async function handleAssignUnit(event, access, unit) {
   if (fleetId === undefined) return err(400, 'fleet_id required, or null to unassign');
   if (fleetId !== null && !(isFleetId(fleetId) && await getFleet(fleetId))) return err(400, 'Unknown fleet');
 
-  const before = (await accessIo.getUnit(unit))?.fleet_id ?? null;
-  if (before !== fleetId) {
-    await ddb.send(fleetId === null
-      ? new DeleteCommand({ TableName: UNITS_TABLE, Key: { unit } })
+  const fleetOf = (item) => item?.fleet_id ?? null;
+  if (fleetOf(await accessIo.getUnit(unit)) !== fleetId) {
+    const { Attributes: replaced } = await ddb.send(fleetId === null
+      ? new DeleteCommand({ TableName: UNITS_TABLE, Key: { unit }, ReturnValues: 'ALL_OLD' })
       : new PutCommand({
         TableName: UNITS_TABLE,
         Item: { unit, fleet_id: fleetId, assigned_by: access.email, assigned_at: Date.now() },
+        ReturnValues: 'ALL_OLD',
       }));
-    audit(access, 'assign_unit', unit, before, fleetId);
+    // From the write itself: another admin may have moved the unit since the read.
+    const before = fleetOf(replaced);
+    if (before !== fleetId) audit(access, 'assign_unit', unit, before, fleetId);
   }
   return resp(200, { unit, fleet_id: fleetId });
 }

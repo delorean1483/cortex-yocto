@@ -77,9 +77,9 @@ function onlyAccessReads(api, label) {
 }
 
 async function muted(fn) {
-  const original = console.error;
-  console.error = () => {};
-  try { return await fn(); } finally { console.error = original; }
+  const { log, error } = console;
+  console.log = console.error = () => {};
+  try { return await fn(); } finally { Object.assign(console, { log, error }); }
 }
 
 (async () => {
@@ -384,9 +384,9 @@ async function muted(fn) {
 
   await check('demoting an admin takes effect at once, with the same token', async () => {
     const api = world();
-    const create = (email) => api.call('POST /fleet/users', {
+    const create = (email) => muted(() => api.call('POST /fleet/users', {
       as: 'admin', body: { email, role: 'admin', password: 'Pw-123456789' },
-    });
+    }));
     assert.equal((await create('one@x.com')).status, 201);
     api.db.put(TABLES.users, { email: 'admin', role: 'eu' });
     resetCalls(api);
