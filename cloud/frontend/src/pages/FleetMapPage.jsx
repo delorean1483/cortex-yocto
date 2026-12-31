@@ -48,7 +48,7 @@ export default function FleetMapPage() {
   const { data: locations, error: locError, refetch } = useLocations()
   const setLoc = useSetLocation()
   const clearLoc = useClearLocation()
-  const { allowed: canEdit } = useCan('location')
+  const { allowed: canEdit, reason: editReason } = useCan('location')
   const list = units || []
   const { byUnit, pending } = useFleetLatest(list.map((u) => u.unit))
 
@@ -249,6 +249,7 @@ export default function FleetMapPage() {
         title={`Remove location for ${removing?.unit}?`}
         body={removing?.body}
         confirmLabel="Remove"
+        confirmDisabled={editReason}
         danger
         pending={clearLoc.isPending}
         onConfirm={() => clearLoc.mutate(removing.unit, { onSettled: () => setRemoving((cur) => (cur === removing ? null : cur)) })}

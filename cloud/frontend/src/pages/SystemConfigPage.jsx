@@ -47,8 +47,8 @@ function UnitSettings({ unit }) {
   const { data: shadow } = useShadow(unit)
   const { data: tele } = useUnitLatest(unit)
   const setConfig = useSetConfig()
-  const canInterval = useCan('config').allowed
-  const canReboot = useCan('ota').allowed
+  const intervalCan = useCan('config')
+  const rebootCan = useCan('ota')
   const isDemo = unit.startsWith('APU-DEMO-')
 
   const reported = shadow?.reported?.poll_interval_s
@@ -84,11 +84,17 @@ function UnitSettings({ unit }) {
     })
   }
   const imageFw = shadow?.reported?.firmware_version
-  const rebootOk = supportsRemoteReboot(imageFw)
+  // Why a setting can't be used now, or '': its section and its open
+  // confirmation both go by it.
+  const demoReason = isDemo ? "Demo units can't be configured." : ''
+  const intervalReason = demoReason || intervalCan.reason
+  const rebootHidden = demoReason || rebootCan.reason
+  const imageReason = supportsRemoteReboot(imageFw) ? ''
+    : `Needs system image ${REBOOT_MIN_FW} or newer. ${unit} is on ${imageFw || 'an unknown version'}.`
 
   return (
     <>
-      {isDemo && <div className="notice">Demo units can't be configured.</div>}
+      {demoReason && <div className="notice">{demoReason}</div>}
       {msg && <div role="status" className={msg.ok ? 'msg-ok' : 'msg-err'}>{msg.text}</div>}
 
       <div className="ov-layout">
@@ -110,7 +116,7 @@ function UnitSettings({ unit }) {
               How often the unit reads the APU and sends telemetry. Shorter intervals give fresher data but add database load.
             </p>
 
-            {canInterval && !isDemo && (
+            {!intervalReason && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <div className="seg" role="radiogroup" aria-label="Reporting interval">
                   {INTERVAL_CHOICES.map((s) => (
@@ -130,7 +136,7 @@ function UnitSettings({ unit }) {
             )}
           </section>
 
-          {canReboot && !isDemo && (
+          {!rebootHidden && (
             <section className="group" aria-labelledby="reboot-h">
               <h2 id="reboot-h" className="group-hd" style={{ margin: 0 }}>
                 <IconPower size={18} aria-hidden="true" /> Restart
@@ -138,16 +144,16 @@ function UnitSettings({ unit }) {
               <p style={{ margin: 0, fontSize: 14, color: 'var(--color-text-secondary)' }}>
                 Restarts the unit's computer. The APU controller keeps running.
               </p>
-              {!rebootOk && (
+              {imageReason && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--warn-soft)', color: 'var(--warn)', borderRadius: 8, padding: '12px 14px', fontSize: 14 }}>
                   <IconAlertTriangle size={18} aria-hidden="true" />
-                  <span style={{ flex: 1 }}>Needs system image {REBOOT_MIN_FW} or newer. {unit} is on {imageFw || 'an unknown version'}.</span>
+                  <span style={{ flex: 1 }}>{imageReason}</span>
                   <button className="btn btn-sm" onClick={() => navigate(`/units/${encodeURIComponent(unit)}?tab=firmware`)}>Go to Firmware</button>
                 </div>
               )}
               <div>
                 <button className="btn btn-red" onClick={() => setConfirmReboot(true)}
-                  disabled={!rebootOk || setConfig.isPending}>Reboot unit</button>
+                  disabled={!!imageReason || setConfig.isPending}>Reboot unit</button>
               </div>
             </section>
           )}
@@ -175,6 +181,7 @@ function UnitSettings({ unit }) {
         title={`Change reporting interval to ${confirmInterval} s?`}
         body={`${unit} will read the APU and send telemetry every ${confirmInterval} seconds.`}
         confirmLabel="Change interval"
+        confirmDisabled={intervalReason}
         pending={setConfig.isPending}
         onConfirm={sendInterval}
         onCancel={() => setConfirmInterval(null)}
@@ -184,6 +191,7 @@ function UnitSettings({ unit }) {
         title={`Reboot ${unit}?`}
         body="The unit restarts via a cold power cycle and will be offline for about 1–2 minutes."
         confirmLabel="Reboot"
+        confirmDisabled={rebootHidden || imageReason}
         danger
         pending={setConfig.isPending}
         onConfirm={sendReboot}

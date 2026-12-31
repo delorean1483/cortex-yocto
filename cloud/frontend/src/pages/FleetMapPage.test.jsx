@@ -203,6 +203,16 @@ describe('FleetMapPage', () => {
     expect(state.clearMutate.mock.calls[0][0]).toBe('TRUCK-001')
   })
 
+  it('an open removal cannot be sent without permission', () => {
+    state.locations = [{ unit: 'TRUCK-001', lat: 33, lon: -97, label: null, source: 'assigned' }]
+    const { rerender } = renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove location for TRUCK-001' }))
+    state.role = 'eu'
+    rerender(<MemoryRouter><FleetMapPage /></MemoryRouter>)
+    expect(screen.getByRole('button', { name: 'Remove' }).disabled).toBe(true)
+    expect(within(screen.getByRole('dialog')).getByText("Your role (eu) can't perform this action.")).toBeTruthy()
+  })
+
   it('demo units never get edit controls, even for admins', () => {
     renderPage()
     expect(screen.getByRole('button', { name: 'Set location for TRUCK-001' })).toBeTruthy()

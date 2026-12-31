@@ -11,6 +11,7 @@ import { useCommand, useShadow } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
 import ApuControls from './ApuControls.jsx'
+import { heaterBlock } from './gates.js'
 import NoTelemetry from './NoTelemetry.jsx'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
@@ -66,22 +67,17 @@ function Group({ id, title, Icon, badge, children }) {
   )
 }
 
-function HeaterToggle({ tele, unit, isDemo, offline }) {
+function HeaterToggle({ tele, unit, isDemo }) {
   const command = useCommand()
-  const { allowed, reason } = useCan('heater')
+  const can = useCan('heater')
   const [confirm, setConfirm] = useState(null) // { unit, on } as when it opened; `on` is what to switch to
   const ext = heaterExt(tele)
-  const fault = ext && !!tele.heater_fault
   const on = ext ? !['off', 'fault', 'detecting'].includes(tele.heater_phase) : tele.heater_state !== 'off'
-  // Same offline rule as the APU starts: never queue an ignition. A latched
-  // coprocessor fault must be cleared (Heater tab) before a start.
-  const disabled = !allowed || isDemo || (!on && (offline || fault))
-  const title = !allowed ? reason : isDemo ? 'Demo units cannot be controlled.'
-    : (fault && !on) ? 'Clear the heater fault (Heater tab) before starting.' : undefined
+  const block = (start) => heaterBlock({ tele, can, isDemo, start })
 
   return (
     <>
-      <button className="btn btn-lg" disabled={disabled} title={title} onClick={() => setConfirm({ unit, on: !on })}>
+      <button className="btn btn-lg" disabled={!!block(!on)} title={block(!on) || undefined} onClick={() => setConfirm({ unit, on: !on })}>
         {on ? 'Turn heater off' : 'Turn heater on'}
       </button>
       <ConfirmDialog
@@ -89,6 +85,7 @@ function HeaterToggle({ tele, unit, isDemo, offline }) {
         title={confirm?.on ? 'Turn heater ON' : 'Turn heater OFF'}
         body={`${confirm?.on ? 'Start' : 'Stop'} the diesel heater on ${confirm?.unit}?`}
         confirmLabel="Send"
+        confirmDisabled={confirm && block(confirm.on)}
         pending={command.isPending}
         onConfirm={() => command.mutate({ unit: confirm.unit, body: { heater: { on: confirm.on ? 1 : 0 } } }, { onSettled: () => setConfirm(null) })}
         onCancel={() => setConfirm(null)}
@@ -163,7 +160,7 @@ export default function OverviewTab({ tele: latest, unit, isDemo, onOpenTab }) {
           <section className="group" aria-labelledby="g-actions">
             <h3 id="g-actions" className="group-hd" style={{ margin: 0 }}>Quick actions</h3>
             <ApuControls tele={tele} unit={unit} isDemo={isDemo} offline={view.stale} stacked
-              extra={heater ? <HeaterToggle tele={tele} unit={unit} isDemo={isDemo} offline={view.stale} /> : null} />
+              extra={heater ? <HeaterToggle tele={tele} unit={unit} isDemo={isDemo} /> : null} />
           </section>
           <Group id="g-info" title="Unit info">
             <Row label="Machine hours" sm>{fmt.hours(tele.machine_hrs)}</Row>

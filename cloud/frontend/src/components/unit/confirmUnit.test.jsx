@@ -42,20 +42,17 @@ describe('confirmations in the unit tabs', () => {
   })
 })
 
-// Telemetry keeps arriving while a confirmation is open.
+// Telemetry keeps arriving while a confirmation is open. An action that has only
+// become redundant can still be sent; confirmGate.test.jsx has the refused ones.
 describe('an open confirmation keeps the action it was opened with', () => {
   beforeEach(() => mutate.mockClear())
   const ON = { ...TELE, heater_state: 'running' }
-  const EXT = { ...TELE, heater_type: 3, heater_phase: 'off', heater_control: 'level' }
   it.each([
     ['heater on, already on (Overview)', OverviewTab, 'Turn heater on', TELE, ON, { heater: { on: 1 } }],
     ['heater off, already off (Overview)', OverviewTab, 'Turn heater off', ON, TELE, { heater: { on: 0 } }],
-    ['heater on, now faulted (Overview)', OverviewTab, 'Turn heater on', EXT, { ...EXT, heater_phase: 'fault', heater_fault: 1 }, { heater: { on: 1 } }],
     ['heater on, already on (Heater)', HeaterTab, 'Turn on', TELE, ON, { heater: { on: 1 } }],
     ['start climate, already in climate', RemoteControlTab, 'Start climate', TELE, { ...TELE, mode: 'climate' }, { apu_command: 'climate' }],
-    ['start climate, now offline', RemoteControlTab, 'Start climate', TELE, { ...TELE, ts: 1 }, { apu_command: 'climate' }],
     ['APU flash, another version bundled', FirmwareTab, 'Flash APU firmware', TELE, { ...TELE, apu_bundled_fw_version: 10106 }, { apu_firmware_target: '1.1.5' }],
-    ['APU flash, engine now running', FirmwareTab, 'Flash APU firmware', TELE, { ...TELE, engine_status_n: 3 }, { apu_firmware_target: '1.1.5' }],
   ])('%s', (_name, Tab, action, before, after, body) => {
     const { rerender } = render(<Tab tele={before} unit="UNIT-B" />)
     fireEvent.click(screen.getByRole('button', { name: action }))

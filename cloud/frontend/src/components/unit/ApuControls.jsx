@@ -3,20 +3,20 @@ import { IconInfoCircle } from '@tabler/icons-react'
 import { useCommand } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
-import { apuSilent } from '../../api/contract.js'
+import { startBlock } from './gates.js'
 
 // APU start/stop buttons + crank confirmation, shared by the Remote tab and
-// the Overview's Quick actions. `offline` (stale telemetry) blocks the starts:
-// a command queued in the device shadow would be applied whenever the unit
-// reconnects, and an engine cranking hours later is not what anyone asked
-// for. Stop stays available — a queued stop is always safe.
+// the Overview's Quick actions. `offline` (stale telemetry) blocks the starts
+// (why: gates.js), also in a confirmation that is already open. Stop stays
+// available — a queued stop is always safe.
 export default function ApuControls({ tele, unit, isDemo, offline = false, stacked = false, extra = null }) {
   const command = useCommand()
   const { allowed, reason } = useCan('apu')
   const [confirm, setConfirm] = useState(null) // { unit, title, body, cmd, danger }
 
-  const disabled = !allowed || isDemo
-  const disabledReason = isDemo ? 'Demo units can’t be controlled. Actions are shown for reference.' : reason
+  const disabledReason = isDemo ? 'Demo units can’t be controlled. Actions are shown for reference.' : allowed ? '' : reason
+  const disabled = !!disabledReason
+  const startReason = disabledReason || startBlock(tele, offline)
   // The remote command sets the APU op-state (firmware mode reg): climate /
   // battery / stop. A button that wouldn't change state is disabled — but
   // switching between climate and battery while running is allowed, so the
@@ -26,13 +26,10 @@ export default function ApuControls({ tele, unit, isDemo, offline = false, stack
   const ask = (title, body, cmd, danger) => setConfirm({ unit, title, body, cmd, danger })
   const run = () => command.mutate({ unit: confirm.unit, body: confirm.cmd }, { onSettled: () => setConfirm(null) })
 
-  const note = disabled ? disabledReason
-    : offline && apuSilent(tele) ? 'The APU is not answering — starting is unavailable until it does. Stop can still be queued.'
-    : offline ? 'Unit is offline — starting is unavailable until it reports again. Stop can still be queued.'
-    : 'Every action asks you to confirm before it is sent to the unit.'
+  const note = startReason || 'Every action asks you to confirm before it is sent to the unit.'
 
   // Why the buttons are dead leads the block, so it is read before them.
-  const noteAbove = stacked && (disabled || offline)
+  const noteAbove = stacked && !!startReason
   const noteEl = (
     <div className={noteAbove ? 'actions-note notice' : 'actions-note'}
       style={noteAbove ? { marginBottom: 10, alignItems: 'flex-start' } : { marginTop: 10, fontSize: 13, lineHeight: 1.45, color: 'var(--color-text-tertiary)' }}>
@@ -46,13 +43,13 @@ export default function ApuControls({ tele, unit, isDemo, offline = false, stack
       {noteAbove && noteEl}
       <div className={stacked ? 'actions' : 'bbar'} title={disabled ? disabledReason : undefined}
         style={stacked ? { display: 'flex', flexDirection: 'column', gap: 8 } : undefined}>
-        <button className={`btn btn-primary${stacked ? ' btn-lg' : ''}`} disabled={disabled || offline || mode === 'climate'}
+        <button className={`btn btn-primary${stacked ? ' btn-lg' : ''}`} disabled={!!startReason || mode === 'climate'}
           onClick={() => ask('Start APU · Climate',
             `Start the APU on ${unit} in Climate mode? The engine will crank.`,
             { apu_command: 'climate' })}>
           Start climate
         </button>
-        <button className={`btn btn-orange${stacked ? ' btn-lg' : ''}`} disabled={disabled || offline || mode === 'battery'}
+        <button className={`btn btn-orange${stacked ? ' btn-lg' : ''}`} disabled={!!startReason || mode === 'battery'}
           onClick={() => ask('Start APU · Battery',
             `Start the APU on ${unit} in Battery mode? The engine will crank.`,
             { apu_command: 'battery' })}>
@@ -75,6 +72,7 @@ export default function ApuControls({ tele, unit, isDemo, offline = false, stack
         body={confirm?.body}
         confirmLabel="Send"
         danger={confirm?.danger}
+        confirmDisabled={confirm?.cmd.apu_command === 'stop' ? disabledReason : startReason}
         pending={command.isPending}
         onConfirm={run}
         onCancel={() => setConfirm(null)}

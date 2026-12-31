@@ -30,10 +30,11 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
   // Default the target to the latest available release once loaded.
   useEffect(() => { if (latest && !target) setTarget(latest) }, [latest, target])
 
-  const disabled = !allowed || isDemo || !target
-  const disabledReason = isDemo ? 'Demo units cannot be controlled.'
-    : !allowed ? reason
-    : !target ? 'No release selected.' : ''
+  // Why nothing can be pushed, for the button and its open confirmation; the
+  // confirmation already has its version.
+  const pushReason = isDemo ? 'Demo units cannot be controlled.' : !allowed ? reason : ''
+  const disabledReason = pushReason || (!target ? 'No release selected.' : '')
+  const disabled = !!disabledReason
 
   const run = () => command.mutate(
     { unit: confirm.unit, body: { firmware_target: confirm.version } },
@@ -53,13 +54,13 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
   // engine_status/control_status enums: 2 = starting, 3 = running.
   const engineRunning = [2, 3].includes(Number(tele?.control_status_n)) ||
                         [2, 3].includes(Number(tele?.engine_status_n))
-  const apuDisabled = !apuAllowed || isDemo || engineRunning || flash.busy || apuBundled === '—'
   const apuDisabledReason = isDemo ? 'Demo units cannot be controlled.'
     : !apuAllowed ? apuReason
     : engineRunning ? 'The APU must be OFF to flash — stop it first.'
     : flash.busy ? 'A flash is already in progress.'
     : apuBundled === '—' ? 'No bundled APU firmware reported yet.'
     : ''
+  const apuDisabled = !!apuDisabledReason
 
   // Flash the version bundled in the running image. Behind APU_OTA_ENABLED and
   // dead at runtime until the backend accepts `apu_firmware_target` (scope
@@ -179,6 +180,7 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
         title="Push firmware update"
         body={`Push firmware ${confirm?.version} to ${confirm?.unit}? The unit will download the bundle and reboot.`}
         confirmLabel="Push update"
+        confirmDisabled={pushReason}
         pending={command.isPending}
         onConfirm={run}
         onCancel={() => setConfirm(null)}
@@ -189,6 +191,7 @@ export default function FirmwareTab({ tele, unit, isDemo }) {
         title="Flash APU controller firmware"
         body={`Flash APU firmware ${apuConfirm?.version} to ${apuConfirm?.unit}? The APU controller MUST be OFF — it will be briefly unavailable while the microcontroller reflashes over RS-485. A failed flash auto-reverts to the current slot.`}
         confirmLabel="Flash APU firmware"
+        confirmDisabled={apuDisabledReason}
         pending={command.isPending}
         onConfirm={runApu}
         onCancel={() => setApuConfirm(null)}
