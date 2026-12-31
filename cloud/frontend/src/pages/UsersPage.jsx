@@ -27,17 +27,20 @@ export default function UsersPage() {
   const [q, setQ]               = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
 
-  // Each is opened with the person's row of the list.
-  const updateUser  = useUpdateUser()
-  const edit        = useConfirm(updateUser)
-  const setPassword = useSetUserPassword()
-  const reset       = useConfirm(setPassword)
-  const deleteUser  = useDeleteUser()
-  const removal     = useConfirm(deleteUser)
-
-  // The dialog that is open has to end first.
-  const ask = (confirm, person) => {
-    if (![edit, reset, removal].some((c) => c.asked)) confirm.ask(person)
+  // One confirmation for the page, opened with { kind, person }: a key of
+  // `changes` and the person's row of the list.
+  const changes = { edit: useUpdateUser(), password: useSetUserPassword(), removal: useDeleteUser() }
+  const confirm = useConfirm({
+    isPending: Object.values(changes).some((change) => change.isPending),
+    mutate: (vars, callbacks) => changes[asked.kind].mutate(vars, callbacks),
+  })
+  const { asked } = confirm
+  const ask = (kind, person) => confirm.ask({ kind, person })
+  // Saving waits for a list read started now: one already running may be older
+  // than the latest change, and is dropped.
+  const askEdit = (person) => {
+    list.refetch()
+    ask('edit', person)
   }
 
   useEffect(() => {
@@ -121,15 +124,15 @@ export default function UsersPage() {
                         {!isMe && (
                           <span style={{ display: 'inline-flex', gap: 8 }}>
                             <button className="btn btn-sm" aria-label={`Edit access for ${u.email}`}
-                              onClick={() => ask(edit, u)}>
+                              onClick={() => askEdit(u)}>
                               Edit access
                             </button>
                             <button className="btn btn-sm" aria-label={`Reset password for ${u.email}`}
-                              onClick={() => ask(reset, u)}>
+                              onClick={() => ask('password', u)}>
                               Reset password
                             </button>
                             <button className="btn btn-sm btn-red" aria-label={`Delete ${u.email}`}
-                              onClick={() => ask(removal, u)}>
+                              onClick={() => ask('removal', u)}>
                               <IconTrash size={16} />
                             </button>
                           </span>
@@ -144,27 +147,29 @@ export default function UsersPage() {
         )}
       </div>
 
-      {edit.asked && (
-        <EditAccessDialog confirm={edit} lastError={updateUser.error}
+      {asked?.kind === 'edit' && (
+        <EditAccessDialog confirm={confirm} lastError={changes.edit.error}
           onSaved={(email) => setDone({ text: `Access for ${email} updated.` })} />
       )}
 
-      {reset.asked && (
-        <ResetPasswordDialog confirm={reset}
+      {asked?.kind === 'password' && (
+        <ResetPasswordDialog confirm={confirm}
           onSaved={(email) => setDone({ text: `Password for ${email} updated. Share it with them directly.` })} />
       )}
 
-      <ConfirmDialog
-        {...removal.dialog}
-        title="Delete user"
-        body={`Delete user ${removal.asked?.email}? This removes their account and access.`}
-        confirmLabel="Delete user"
-        danger
-        onConfirm={() => {
-          const { email } = removal.asked
-          removal.send(email, () => setDone({ text: `User ${email} deleted.` }))
-        }}
-      />
+      {asked?.kind === 'removal' && (
+        <ConfirmDialog
+          {...confirm.dialog}
+          title="Delete user"
+          body={`Delete user ${asked.person.email}? This removes their account and access.`}
+          confirmLabel="Delete user"
+          danger
+          onConfirm={() => {
+            const { email } = asked.person
+            confirm.send(email, () => setDone({ text: `User ${email} deleted.` }))
+          }}
+        />
+      )}
     </>
   )
 }
@@ -219,16 +224,16 @@ function NewUserForm({ onCreated, onCancel }) {
 }
 
 // Open while mounted. `confirm` was asked with the person's row, which the
-// draft starts from; later reads of the list leave the draft alone but decide
+// draft starts from, and a new read of the list was started with it; later reads of the list leave the draft alone but decide
 // whether it may still be saved. `lastError` is the error of the last attempt.
 function EditAccessDialog({ confirm, lastError, onSaved }) {
-  const opened = confirm.asked
+  const opened = confirm.asked.person
   const { email } = opened
   const { pending, error } = confirm.dialog
   const [access, setAccess] = useState(() => accessOf(opened))
   const [unanswered, setUnanswered] = useState(null)   // sent, but no answer came
   const lists = { fleets: useFleets(true), units: useUnits() }
-  const current = useUsers(true)
+  const current = useUsers()
   const row = current.data?.find((u) => u.email === email)
 
   const moved = !!current.data && !sameAccess(row, opened)
@@ -265,7 +270,7 @@ function EditAccessDialog({ confirm, lastError, onSaved }) {
 
 // Open while mounted, like EditAccessDialog.
 function ResetPasswordDialog({ confirm, onSaved }) {
-  const { email } = confirm.asked
+  const { email } = confirm.asked.person
   const { pending } = confirm.dialog
   const [password, setPassword] = useState(generatePassword)
   const problem = passwordProblem(password)

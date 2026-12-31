@@ -49,7 +49,6 @@ export default function FleetAssignment({ unit, units, onUnitAdded }) {
   }, [form])
 
   const askMove = (what) => {
-    if (confirm.asked) return
     setDone('')
     confirm.ask(what)
   }

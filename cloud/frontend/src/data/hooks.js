@@ -228,12 +228,10 @@ export function useSetUnitFleet() {
   })
 }
 
-// The people the signed-in person may see (admin and fm). With `fresh` the list
-// is always read again on mount; isFetchedAfterMount says when that has ended.
-export function useUsers(fresh) {
+// The people the signed-in person may see (admin and fm).
+export function useUsers() {
   return useQuery({
     queryKey: ['users'],
-    refetchOnMount: fresh ? 'always' : true,
     queryFn: () => api.listUsers(),
     select: (d) => d.users || [],
   })

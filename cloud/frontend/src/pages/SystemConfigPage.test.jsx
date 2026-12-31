@@ -26,7 +26,7 @@ describe('SystemConfigPage', () => {
     state.unit = 'TRUCK-001'
     state.shadow = { reported: { poll_interval_s: 10, firmware_version: '1.2.57', ota_status: 'idle' } }
     state.navigate = vi.fn()
-    state.mutate = vi.fn((vars, opts) => opts?.onSuccess?.())
+    state.mutate = vi.fn((vars, opts) => { opts?.onSuccess?.(); opts?.onSettled?.() })
   })
 
   it('shows the interval the unit reports and unit info', () => {

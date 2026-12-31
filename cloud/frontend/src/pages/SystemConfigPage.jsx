@@ -10,6 +10,7 @@ import { INTERVAL_CHOICES, intervalStatus, supportsRemoteReboot, REBOOT_MIN_FW }
 import UnitPicker from '../components/UnitPicker.jsx'
 import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
+import { useConfirm } from '../components/useConfirm.js'
 import FleetAssignment from '../components/FleetAssignment.jsx'
 
 const STATUS_BADGE = {
@@ -43,7 +44,7 @@ export default function SystemConfigPage() {
           <span style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>Settings apply to one unit at a time.</span>
         </div>
       )}
-      {unit && <UnitSettings key={unit} unit={unit} />}
+      <UnitSettings unit={unit} />
       {/* Starts over when a unit is picked, but not when the list changes: its
           forms are also for units that aren't listed yet. */}
       {role === 'admin' && (unit || empty) && (
@@ -53,8 +54,9 @@ export default function SystemConfigPage() {
   )
 }
 
-// One instance per unit: its choices, confirmations and the results of its
-// requests end with it.
+// `unit` is null without a listed one. When it changes, a running request keeps
+// its dialog; what was chosen and done is kept with the unit it was for, and
+// shown only with that one.
 function UnitSettings({ unit }) {
   const navigate = useNavigate()
   const { data: shadow } = useShadow(unit)
@@ -62,14 +64,17 @@ function UnitSettings({ unit }) {
   const setConfig = useSetConfig()
   const intervalCan = useCan('config')
   const rebootCan = useCan('ota')
-  const isDemo = isDemoUnit(unit)
+  const isDemo = !!unit && isDemoUnit(unit)
 
   const reported = shadow?.reported?.poll_interval_s
-  const [choice, setChoice] = useState(null)
-  const [request, setRequest] = useState(null) // { value, sentAt }
-  const [confirmInterval, setConfirmInterval] = useState(null) // the seconds being confirmed
-  const [confirmReboot, setConfirmReboot] = useState(false)
-  const [msg, setMsg] = useState(null)
+  const [chosen, setChosen] = useState(null)       // { unit, value }: the seconds picked
+  const [requested, setRequested] = useState(null) // { unit, value, sentAt }: the last interval sent
+  const [rebooting, setRebooting] = useState(null) // the unit whose reboot was requested
+  const own = (kept) => (kept?.unit === unit ? kept : null)
+  const choice = own(chosen)?.value ?? null
+  const request = own(requested)
+  const confirm = useConfirm(setConfig, (what) => what.unit === unit)
+  const { asked } = confirm // { unit, interval } or { unit, reboot: true }
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t) }, [])
 
@@ -80,20 +85,12 @@ function UnitSettings({ unit }) {
   const intervalDisabled = choice == null || choice === Number(reported) || setConfig.isPending
     || (status === 'pending' && choice === request?.value)
 
-  const sendInterval = () => {
-    const value = confirmInterval
-    setConfirmInterval(null)
-    setConfig.mutate({ unit, config: { poll_interval_s: value } }, {
-      onSuccess: () => { setRequest({ value, sentAt: Date.now() }); setMsg(null) },
-      onError: (e) => setMsg({ ok: false, text: `Couldn't change the interval: ${e.message}` }),
-    })
-  }
-
-  const sendReboot = () => {
-    setConfirmReboot(false)
-    setConfig.mutate({ unit, config: { reboot: true } }, {
-      onSuccess: () => setMsg({ ok: true, text: 'Reboot requested. The unit will be offline for about 1–2 minutes.' }),
-      onError: (e) => setMsg({ ok: false, text: `Couldn't request a reboot: ${e.message}` }),
+  const send = () => {
+    const { unit: to, interval, reboot } = asked
+    setRebooting(null)
+    confirm.send({ unit: to, config: reboot ? { reboot: true } : { poll_interval_s: interval } }, () => {
+      if (reboot) setRebooting(to)
+      else setRequested({ unit: to, value: interval, sentAt: Date.now() })
     })
   }
   const imageFw = shadow?.reported?.firmware_version
@@ -104,11 +101,31 @@ function UnitSettings({ unit }) {
   const rebootHidden = demoReason || rebootCan.reason
   const imageReason = supportsRemoteReboot(imageFw) ? ''
     : `Needs system image ${REBOOT_MIN_FW} or newer. ${unit} is on ${imageFw || 'an unknown version'}.`
+  // The reasons are the shown unit's, so they can't clear a dialog for another.
+  const sendReason = !asked ? ''
+    : asked.unit !== unit ? `${asked.unit} is no longer the unit shown here, so this can't be sent.`
+      : asked.reboot ? rebootHidden || imageReason : intervalReason
+
+  const dialog = asked && (
+    <ConfirmDialog
+      {...confirm.dialog}
+      title={asked.reboot ? `Reboot ${asked.unit}?` : `Change reporting interval to ${asked.interval} s?`}
+      body={asked.reboot ? 'The unit restarts via a cold power cycle and will be offline for about 1–2 minutes.'
+        : `${asked.unit} will read the APU and send telemetry every ${asked.interval} seconds.`}
+      confirmLabel={asked.reboot ? 'Reboot' : 'Change interval'}
+      confirmDisabled={sendReason}
+      danger={asked.reboot}
+      onConfirm={send}
+    />
+  )
+  if (!unit) return dialog
 
   return (
     <>
       {demoReason && <div className="notice">{demoReason}</div>}
-      {msg && <div role="status" className={msg.ok ? 'msg-ok' : 'msg-err'}>{msg.text}</div>}
+      {rebooting === unit && (
+        <div role="status" className="msg-ok">Reboot requested. The unit will be offline for about 1–2 minutes.</div>
+      )}
 
       <div className="ov-layout">
         <div className="ov-groups" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
@@ -135,12 +152,12 @@ function UnitSettings({ unit }) {
                   {INTERVAL_CHOICES.map((s) => (
                     <label key={s}>
                       <input type="radio" name="poll-interval" value={s}
-                        checked={selectedChoice === s} onChange={() => setChoice(s)} />
+                        checked={selectedChoice === s} onChange={() => setChosen({ unit, value: s })} />
                       {s} s
                     </label>
                   ))}
                 </div>
-                <button className="btn btn-primary" onClick={() => setConfirmInterval(choice)}
+                <button className="btn btn-primary" onClick={() => confirm.ask({ unit, interval: choice })}
                   disabled={intervalDisabled}>
                   Change interval
                 </button>
@@ -165,7 +182,7 @@ function UnitSettings({ unit }) {
                 </div>
               )}
               <div>
-                <button className="btn btn-red" onClick={() => setConfirmReboot(true)}
+                <button className="btn btn-red" onClick={() => confirm.ask({ unit, reboot: true })}
                   disabled={!!imageReason || setConfig.isPending}>Reboot unit</button>
               </div>
             </section>
@@ -189,27 +206,7 @@ function UnitSettings({ unit }) {
         </div>
       </div>
 
-      <ConfirmDialog
-        open={confirmInterval != null}
-        title={`Change reporting interval to ${confirmInterval} s?`}
-        body={`${unit} will read the APU and send telemetry every ${confirmInterval} seconds.`}
-        confirmLabel="Change interval"
-        confirmDisabled={intervalReason}
-        pending={setConfig.isPending}
-        onConfirm={sendInterval}
-        onCancel={() => setConfirmInterval(null)}
-      />
-      <ConfirmDialog
-        open={confirmReboot}
-        title={`Reboot ${unit}?`}
-        body="The unit restarts via a cold power cycle and will be offline for about 1–2 minutes."
-        confirmLabel="Reboot"
-        confirmDisabled={rebootHidden || imageReason}
-        danger
-        pending={setConfig.isPending}
-        onConfirm={sendReboot}
-        onCancel={() => setConfirmReboot(false)}
-      />
+      {dialog}
     </>
   )
 }

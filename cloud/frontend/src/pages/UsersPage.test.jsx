@@ -418,6 +418,29 @@ describe('edit access that changed meanwhile', () => {
     expect(screen.queryByText(CHANGED)).toBeNull()
   })
 
+  it('opening it starts a new read, also when an older one is still running', async () => {
+    await open()
+    const old = later()
+    const fresh = later()
+    api.listUsers.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    click('Refresh')
+    click('Edit access for mgr@example.com')
+    await screen.findByRole('option', { name: /^North/ })
+    expect(api.listUsers).toHaveBeenCalledTimes(3)
+    await act(async () => old.resolve({ users: PEOPLE }))
+    expect(screen.getByText('Checking their current access…')).toBeTruthy()
+    saveBlocked()
+    await act(async () => fresh.resolve({ users: withRow('mgr@example.com', DEMOTED) }))
+    expect(await screen.findByText(CHANGED)).toBeTruthy()
+    saveBlocked()
+    expect(api.updateUser).not.toHaveBeenCalled()
+  })
+
+  it('opening it reads the list once', async () => {
+    await openEdit('mgr@example.com')
+    expect(api.listUsers).toHaveBeenCalledTimes(2)
+  })
+
   it('saving waits for the read made on opening', async () => {
     await open()
     const read = later()

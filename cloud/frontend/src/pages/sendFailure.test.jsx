@@ -13,6 +13,7 @@ vi.mock('../components/map/FleetMap.jsx', () => ({ default: () => null }))
 import { createQueryClient } from '../data/queryClient.js'
 import UnitDetailPage from './UnitDetailPage.jsx'
 import FleetMapPage from './FleetMapPage.jsx'
+import SystemConfigPage from './SystemConfigPage.jsx'
 
 const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) })
 const never = () => new Promise(() => {})
@@ -32,7 +33,9 @@ function fakeFetch(url, { method = 'GET', body } = {}) {
     writes.push({ method, path, body: body && JSON.parse(body) })
     return net.write()
   }
-  if (path === '/fleet/units') return json({ units: [{ unit: 'A', demo: false }] })
+  if (path === '/fleet/units') return json({ units: net.units.map((unit) => ({ unit, demo: false })) })
+  if (path.startsWith('/fleet/shadow')) return json({ reported: { poll_interval_s: 10, firmware_version: net.image } })
+  if (path === '/fleet/fleets') return json({ fleets: [] })
   if (path.endsWith('/latest')) return net.latest()
   if (path === '/fleet/locations') return net.locations()
   if (path === '/fleet/releases') return json({ releases: ['1.2.84'], latest: '1.2.84' })
@@ -43,6 +46,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   writes = []
   Object.assign(net, {
+    units: ['A'],
+    image: '1.2.84',
     write: () => json({}),
     latest: () => json(tele()),
     locations: () => json({ locations: [{ unit: 'A', lat: 1, lon: 2, source: 'assigned' }] }),
@@ -59,6 +64,7 @@ async function open(entry) {
         <Routes>
           <Route path="/units/:id" element={<UnitDetailPage />} />
           <Route path="/map" element={<FleetMapPage />} />
+          <Route path="/settings" element={<SystemConfigPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -69,11 +75,17 @@ const dialog = () => screen.getByRole('dialog')
 const button = (name) => within(dialog()).getByRole('button', { name })
 const alertText = () => within(dialog()).getByRole('alert').textContent
 const press = async (el) => { fireEvent.click(el); await settle() }
-const ask = (action) => fireEvent.click(screen.getByRole('button', { name: action }))
+const ask = (action) => {
+  if (action === 'Change interval') fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+}
 const send = () => press(within(dialog()).getAllByRole('button').at(-1))
 
 const command = (body) => ({ method: 'POST', path: '/fleet/units/A/command', body })
+const config = (value) => ({ method: 'POST', path: '/fleet/config', body: { unit: 'A', config: value } })
 const ACTIONS = [
+  ['interval', '/settings', 'Change interval', config({ poll_interval_s: 15 })],
+  ['reboot', '/settings', 'Reboot unit', config({ reboot: true })],
   ['start climate', '/units/A?tab=remote', 'Start climate', command({ apu_command: 'climate' })],
   ['stop', '/units/A?tab=remote', 'Stop APU', command({ apu_command: 'stop' })],
   ['Overview start battery', '/units/A', 'Start battery charge', command({ apu_command: 'battery' })],
@@ -184,6 +196,79 @@ describe('sending again', () => {
     await press(button('Send again'))
     expect(writes).toHaveLength(2)
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('Unit settings', () => {
+  const REBOOTING = 'Reboot requested. The unit will be offline for about 1–2 minutes.'
+
+  it('a failure shows only in its dialog; what was done shows on the page', async () => {
+    await open('/settings')
+    ask('Reboot unit')
+    net.write = () => json({ error: 'boom' }, 500)
+    await send()
+    expect(within(dialog()).getByText(/cold power cycle and will be offline for about 1–2 minutes/)).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+    net.write = () => json({})
+    await press(button('Send again'))
+    expect(screen.getByRole('status').textContent).toBe(REBOOTING)
+    ask('Change interval')
+    await send()
+    expect(screen.queryByText(REBOOTING)).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe('Pending')
+  })
+
+  it('sending again obeys the gate', async () => {
+    await open('/settings')
+    ask('Reboot unit')
+    net.write = () => json({ error: 'boom' }, 500)
+    await send()
+    net.image = '1.2.57'
+    await settle(8000)
+    expect(within(dialog()).getByText('Needs system image 1.2.62 or newer. A is on 1.2.57.')).toBeTruthy()
+    expect(button('Send again').disabled).toBe(true)
+  })
+
+  // The page moves on to another unit, or to none; the dialog doesn't.
+  it.each([['another', ['B']], ['no', []]])('a unit that leaves the list for %s unit keeps the dialog of its running request', async (_name, units) => {
+    await open('/settings')
+    ask('Reboot unit')
+    let answer
+    net.write = () => new Promise((r) => { answer = r })
+    await send()
+    net.units = units
+    await settle(15000)
+    // The list is read every 30 s; the focus brings the read forward.
+    act(() => { window.dispatchEvent(new Event('visibilitychange')) })
+    await settle()
+    expect(screen.queryByRole('option', { name: 'A' })).toBeNull()
+    expect(within(dialog()).getByText('Reboot A?')).toBeTruthy()
+    expect(button('Sending…').disabled).toBe(true)
+    answer(await json({ error: 'boom' }, 500))
+    await settle()
+    expect(within(dialog()).getByText('Reboot A?')).toBeTruthy()
+    expect(alertText()).toBe(`Couldn't send: boom. ${MAYBE}`)
+    expect(within(dialog()).getByText("A is no longer the unit shown here, so this can't be sent.")).toBeTruthy()
+    expect(button('Send again').disabled).toBe(true)
+    fireEvent.click(button('Cancel'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(writes).toEqual([config({ reboot: true })])
+  })
+
+  it('what was done for a unit that left is not shown for the next one', async () => {
+    await open('/settings')
+    ask('Reboot unit')
+    let answer
+    net.write = () => new Promise((r) => { answer = r })
+    await send()
+    net.units = ['B']
+    act(() => { window.dispatchEvent(new Event('visibilitychange')) })
+    await settle()
+    answer(await json({}))
+    await settle()
+    expect(screen.getByLabelText('Unit').value).toBe('B')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByText(REBOOTING)).toBeNull()
   })
 })
 

@@ -517,7 +517,7 @@ describe('a save still in flight when the unit changes', () => {
 
   it.each(OUTCOMES.flatMap(([name, finish]) => [
     ['interval', name, finish], ['reboot', name, finish],
-  ]))('Unit settings, %s %s: is not shown for the new unit', async (what, _name, finish) => {
+  ]))('Unit settings, %s %s: its dialog stays until it ends, and the new unit shows nothing of it', async (what, name, finish) => {
     const d = hold('setConfig')
     await open(SystemConfigPage)
     if (what === 'interval') fireEvent.click(screen.getByRole('radio', { name: '15 s' }))
@@ -525,11 +525,27 @@ describe('a save still in flight when the unit changes', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button').at(-1))
     await settle()
     await pick('A')
+    const title = screen.getByRole('dialog').firstChild.textContent
+    expect(screen.getByRole('button', { name: 'Sending…' }).disabled).toBe(true)
     await act(async () => finish(d))
     await settle()
     expect(h.api.setConfig.mock.calls.map(([unit]) => unit)).toEqual(['B'])
+    if (name === 'failure') {
+      expect(screen.getByRole('dialog').firstChild.textContent).toBe(title)
+      expect(screen.getByRole('button', { name: 'Send again' }).disabled).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    }
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([['interval', '15 s'], ['reboot', null]])('Unit settings, %s: an unsent dialog closes when another unit is picked', async (_what, choice) => {
+    await open(SystemConfigPage)
+    if (choice) fireEvent.click(screen.getByRole('radio', { name: choice }))
+    fireEvent.click(screen.getByRole('button', { name: choice ? 'Change interval' : 'Reboot unit' }))
+    await pick('A')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('radio', { name: '10 s' }).checked).toBe(true)
   })
 })
 
@@ -589,21 +605,5 @@ describe('Maintenance: the form around a save', () => {
     await act(async () => done({}))
     add()
     expect(fields().map((f) => f.value)).toEqual(['inspection', 'R. Holt', ''])
-  })
-})
-
-// Its error shows on the page; for the other confirmations: sendFailure.test.jsx.
-describe('a refused reboot', () => {
-  it('ends its confirmation, so the page can be used again', async () => {
-    h.api.getShadow.mockResolvedValue({ reported: { poll_interval_s: 10, firmware_version: '1.2.84' } })
-    h.api.setConfig = vi.fn(() => refuse(500, 'boom'))
-    await open(SystemConfigPage)
-    fireEvent.click(screen.getByRole('button', { name: 'Reboot unit' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button').at(-1))
-    await settle()
-    expect(h.api.setConfig).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByText("Couldn't request a reboot: boom")).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Reboot unit' }).disabled).toBe(false)
   })
 })
