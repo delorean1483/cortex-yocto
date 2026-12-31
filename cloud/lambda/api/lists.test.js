@@ -98,6 +98,16 @@ const A2 = real('A2', 'A', 'Alpha');
     }
   });
 
+  await check('units: a demo name in the table and the telemetry is one demo row, for admins only', async () => {
+    const api = world({
+      units: [...UNITS, { unit: 'APU-DEMO-01', fleet_id: 'A' }],
+      influxRows: () => [...REPORTING, 'APU-DEMO-01'].map((_value) => ({ _value })),
+    });
+    const list = async (as) => (await get(api, 'GET /fleet/units', as)).units;
+    assert.deepStrictEqual((await list('admin')).filter((u) => u.unit === 'APU-DEMO-01'), [DEMO[0]]);
+    assert.deepStrictEqual(await list('fm-A'), [A1, A2]);
+  });
+
   // ── Reports ─────────────────────────────────────────────────────────────────
   const visibleRows = (units) => {
     const keep = (set) => rowsOf(set).filter((r) => units.includes(r.unit));
@@ -158,6 +168,12 @@ const A2 = real('A2', 'A', 'Alpha');
     const list = await locations(located(), 'admin');
     assert.deepStrictEqual(list.map((l) => l.unit), ['A1', 'A2', ...DEMO.map((d) => d.unit), 'B1', 'U1', 'X9']);
     assert.equal(list[0].updated_by, 'admin');
+  });
+
+  await check('locations: a failed units-table read is a 500', async () => {
+    const api = located();
+    api.failDdb(TABLES.units);
+    await isServerError(api, 'GET /fleet/locations', 'fm-A');
   });
 
   await check('locations: someone with nothing visible gets an empty list', async () => {
@@ -229,6 +245,28 @@ const A2 = real('A2', 'A', 'Alpha');
       api.failDdb(table, command);
       for (const as of ['admin', 'fm-A']) await isServerError(api, 'GET /fleet/users', as);
     }
+  });
+
+  await check('users: fm sees only the assigned units they can see; an admin sees the stored list', async () => {
+    const api = userWorld({
+      users: [...USERS, { email: 'eu-A1', role: 'eu', fleet_id: 'A', units: ['A1', 'B1'] }],
+    });
+    const unitsSeenBy = async (as) => (await get(api, 'GET /fleet/users', as)).users
+      .find((u) => u.email === 'eu-A1').units;
+    assert.deepStrictEqual(await unitsSeenBy('fm-A'), ['A1']);
+    assert.deepStrictEqual(await unitsSeenBy('admin'), ['A1', 'B1']);
+  });
+
+  await check('users: a failed units-table read is a 500 for fm', async () => {
+    const api = userWorld();
+    api.failDdb(TABLES.units);
+    await isServerError(api, 'GET /fleet/users', 'fm-A');
+  });
+
+  await check('users: a failed Cognito list is a 500', async () => {
+    const api = userWorld();
+    api.failCognito('ListUsersCommand', 'InternalErrorException');
+    for (const as of ['admin', 'fm-A']) await isServerError(api, 'GET /fleet/users', as);
   });
 
   await check('fleet names: an admin reads the table, anyone else only their own fleet', async () => {

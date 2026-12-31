@@ -580,21 +580,23 @@ async function handleAddMaintenance(event, access, unit) {
 // ── User management ───────────────────────────────────────────────────────────
 
 // GET /fleet/users  (admin, fm) — an fm gets the people in their own fleet,
-// without admins
+// without admins, and of their assigned units only those the fm can see
 async function handleListUsers(event, access) {
-  const [signIns, records, names] = await Promise.all([
+  const [signIns, records, names, scope] = await Promise.all([
     listSignIns(),
     // Consistent, because a person's fleet decides which fm sees them.
     scanAllPages((startKey) => ddb.send(new ScanCommand({
       TableName: USERS_TABLE, ConsistentRead: true, ExclusiveStartKey: startKey,
     }))),
     fleetNames(access),
+    listScope(access),
   ]);
   const recordOf = new Map(records.map((r) => [r.email, r]));
 
   let users = signIns.map((u) => {
     const { role, fleetId, assigned } = normalizePerson(recordOf.get(u.email));
-    return { ...u, role, fleet_id: fleetId, fleet_name: names.get(fleetId) ?? null, units: [...assigned] };
+    const units = filterUnits(access, scope, [...assigned], (unit) => unit);
+    return { ...u, role, fleet_id: fleetId, fleet_name: names.get(fleetId) ?? null, units };
   });
   if (!access.all) {
     users = users.filter((u) => access.fleetId && u.fleet_id === access.fleetId && u.role !== 'admin');
