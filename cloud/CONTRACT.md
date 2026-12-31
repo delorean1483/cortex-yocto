@@ -234,10 +234,10 @@ for a login with no user record.
 | `GET /fleet/fleets` | → `{fleets: [{fleet_id, name, created_at}]}` |
 | `POST /fleet/fleets` | `{fleet_id, name}` → 201 `{fleet}`; 409 if it exists. `fleet_id` matches `^[A-Z0-9][A-Z0-9-]{1,63}$`; `name` is 1–60 characters. |
 | `PUT /fleet/units/{unit}/fleet` | `{fleet_id}`, or `{fleet_id: null}` to unassign → `{unit, fleet_id}`. The fleet must exist; demo units are refused. The unit name matches `^[A-Z][A-Z0-9-]{0,23}$` and need not have reported yet. |
-| `POST /fleet/users` | `{email, password, role, fleet_id, units}` → 201 `{email, role, fleet_id, units}` |
-| `PATCH /fleet/users/{email}` | any of `{role, fleet_id, units}` → `{email, role, fleet_id, units}` |
-| `DELETE /fleet/users/{email}` | Removes the record, then the Cognito account. |
-| `POST /fleet/users/{email}/password` | `{password}` |
+| `POST /fleet/users` | `{email, password, role, fleet_id, units}` → 201 `{email, role, fleet_id, units, message}`; 409 `User already exists`. |
+| `PATCH /fleet/users/{email}` | any of `{role, fleet_id, units}` → `{email, role, fleet_id, units, message}`; 404 `User not found`. |
+| `DELETE /fleet/users/{email}` | Removes the record, then the Cognito account. 404 `User not found`. |
+| `POST /fleet/users/{email}/password` | `{password}`; 404 `User not found`. |
 
 A user is validated as they will be after the change (400 if not valid):
 
