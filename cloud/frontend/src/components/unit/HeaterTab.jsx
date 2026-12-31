@@ -4,6 +4,7 @@ import { heaterStateLabel, heaterFlags, fmt, heaterCmdSeq, heaterDesiredPending,
 import { useCommand, useShadow } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
+import NoTelemetry from './NoTelemetry.jsx'
 
 function Cell({ label, value }) {
   return (
@@ -38,7 +39,7 @@ export default function HeaterTab({ tele, unit, isDemo }) {
     }
   }, [pending, baseSeq, seq])
 
-  if (!tele || (tele.link && tele.ts == null)) return <div className="notice">Waiting for telemetry…</div>
+  if (!tele || (tele.link && tele.ts == null)) return <NoTelemetry pending={tele === undefined} />
   if (!tele.heater_present) return <div className="notice">No heater detected on this unit.</div>
 
   const flags = heaterFlags(tele.heater_flags)

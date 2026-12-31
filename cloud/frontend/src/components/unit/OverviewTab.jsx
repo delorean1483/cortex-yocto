@@ -11,6 +11,7 @@ import { useCommand, useShadow } from '../../data/hooks.js'
 import { useCan } from '../../components/RoleGate.jsx'
 import ConfirmDialog from '../../components/ConfirmDialog.jsx'
 import ApuControls from './ApuControls.jsx'
+import NoTelemetry from './NoTelemetry.jsx'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
 const TONE_TEXT = { err: 'var(--err)', warn: 'var(--warn)' }
@@ -96,9 +97,10 @@ function HeaterToggle({ tele, unit, isDemo, offline }) {
   )
 }
 
-export default function OverviewTab({ tele, unit, isDemo, onOpenTab }) {
+export default function OverviewTab({ tele: latest, unit, isDemo, onOpenTab }) {
   const { data: shadow } = useShadow(unit)
-  if (!tele) return <div className="notice">Waiting for telemetry…</div>
+  if (latest === undefined) return <NoTelemetry pending />
+  const tele = latest ?? {}   // a unit that never reported: no values
 
   const view = unitView(tele)
   const net = networkView(shadow?.reported?.network, shadow?.reported?.firmware_version)

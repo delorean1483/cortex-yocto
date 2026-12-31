@@ -1,7 +1,8 @@
 import { diagOutputs } from '../../api/contract.js'
+import NoTelemetry from './NoTelemetry.jsx'
 
 export default function ComponentTestTab({ tele }) {
-  if (!tele || (tele.link && tele.ts == null)) return <div className="notice">Waiting for telemetry…</div>
+  if (!tele || (tele.link && tele.ts == null)) return <NoTelemetry pending={tele === undefined} />
 
   const outputs = diagOutputs(tele.diag_outputs)
 

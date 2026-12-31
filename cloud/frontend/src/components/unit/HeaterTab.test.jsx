@@ -18,9 +18,16 @@ const OFF = {
 }
 
 describe('HeaterTab with no telemetry', () => {
-  it('waits, rather than saying there is no heater', () => {
-    render(<HeaterTab tele={{ link: { apu: 'ok', heartbeat_ts: Date.now() } }} unit="APU-1" isDemo={false} />)
+  it('waits for the first answer', () => {
+    render(<HeaterTab tele={undefined} unit="APU-1" isDemo={false} />)
     expect(screen.getByText('Waiting for telemetry…')).toBeTruthy()
+  })
+  it.each([
+    ['never reported', null], ['only an APU link', { link: { apu: 'ok', heartbeat_ts: Date.now() } }],
+  ])('%s: says there is no recent data, not that there is no heater', (_name, tele) => {
+    render(<HeaterTab tele={tele} unit="APU-1" isDemo={false} />)
+    expect(screen.getByText(/^No recent data\b/)).toBeTruthy()
+    expect(screen.queryByText(/Waiting/)).toBeNull()
     expect(screen.queryByText(/No heater detected/)).toBeNull()
   })
 })

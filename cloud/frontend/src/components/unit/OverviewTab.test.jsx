@@ -178,6 +178,20 @@ describe('OverviewTab with no telemetry', () => {
     expect(onOpenTab).toHaveBeenCalledWith('history')
   })
 
+  it('never reported: the same banner, and the APU cannot be started', () => {
+    renderTab(null)
+    expect(within(banner()).getByRole('heading', { name: 'No recent data' })).toBeTruthy()
+    expect(within(banner()).getByText('No telemetry has been received from this unit recently.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start climate' }).disabled).toBe(true)
+    expect(screen.queryByText(/Waiting/)).toBeNull()
+  })
+
+  it('no answer yet: waits', () => {
+    renderTab(undefined)
+    expect(screen.getByText('Waiting for telemetry…')).toBeTruthy()
+    expect(screen.queryByText('No recent data')).toBeNull()
+  })
+
   it('link down, fresh heartbeat: the silent APU still leads, without claiming old values', () => {
     renderTab({ link: link('down', 5000) })
     expect(within(banner()).getByRole('heading', { name: 'APU not answering' })).toBeTruthy()
