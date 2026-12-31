@@ -1,8 +1,9 @@
 // In-app confirmation modal for write actions (no browser confirm()/alert()).
 // `confirmDisabled` is true, or the reason as text, which is then shown.
+// `note` is text beside the buttons that isn't an error.
 // `error` says why the last attempt failed and offers another.
 // While `pending`, only the end of the request closes it.
-export default function ConfirmDialog({ open, title, body, confirmLabel = 'Confirm', danger, onConfirm, onCancel, pending, confirmDisabled, error }) {
+export default function ConfirmDialog({ open, title, body, confirmLabel = 'Confirm', danger, onConfirm, onCancel, pending, confirmDisabled, note, error }) {
   if (!open) return null
   return (
     <div onClick={pending ? undefined : onCancel} style={{
@@ -19,6 +20,7 @@ export default function ConfirmDialog({ open, title, body, confirmLabel = 'Confi
         {typeof confirmDisabled === 'string' && confirmDisabled && !pending && (
           <div role="status" className="msg-err" style={{ marginBottom: 14 }}>{confirmDisabled}</div>
         )}
+        {note && !pending && <div role="status" style={{ fontSize: 14, color: 'var(--color-text-secondary)', marginBottom: 14 }}>{note}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button className="btn" onClick={onCancel} disabled={pending}>Cancel</button>
           <button className={`btn ${danger ? 'btn-red' : 'btn-primary'}`} onClick={onConfirm} disabled={pending || !!confirmDisabled}>

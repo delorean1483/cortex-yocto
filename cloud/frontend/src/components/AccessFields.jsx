@@ -2,11 +2,6 @@ import { assignableRoles } from '../api/contract.js'
 
 const ROLES = assignableRoles('admin')
 
-// What the form starts from for a person in the users list, or for a new one.
-export function accessOf({ role, fleet_id, units }) {
-  return { role: role || '', fleet_id: fleet_id || '', units: units || [] }
-}
-
 // The part of `value` its role has, as the API takes it.
 export function accessBody({ role, fleet_id, units }) {
   if (role === 'admin') return { role }
@@ -16,9 +11,9 @@ export function accessBody({ role, fleet_id, units }) {
 const inFleet = (units, fleetId) => units.filter((u) => u.fleet_id === fleetId).map((u) => u.unit)
 
 const notLoaded = (list, what) =>
-  (list.error ? `Couldn't load the ${what}: ${list.error.message}` : `Loading the ${what}…`)
+  (list.error ? `Saving needs the list of ${what}.` : `Loading the ${what}…`)
 
-// Why `value` can't be saved, or null. `fleets` and `units` are the queries of
+// What `value` still needs before it can be saved, or null. `fleets` and `units` are the queries of
 // useFleets and useUnits.
 export function accessProblem(value, { fleets, units }) {
   if (!ROLES.some((r) => r.value === value.role)) return 'Choose a role.'
@@ -33,12 +28,13 @@ export function accessProblem(value, { fleets, units }) {
   return gone.length ? `Not in this fleet: ${gone.join(', ')}. Untick to save.` : null
 }
 
-function TryAgain({ list }) {
-  if (list.data || !list.error) return null
+// A query that failed: what it was for, why, and a way to run it again.
+export function ReadFailed({ what, query }) {
   return (
-    <button type="button" className="btn btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => list.refetch()}>
-      Try again
-    </button>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+      <div role="alert" className="msg-err">Couldn't {what}: {query.error.message}</div>
+      <button type="button" className="btn btn-sm" onClick={() => query.refetch()}>Try again</button>
+    </div>
   )
 }
 
@@ -47,15 +43,13 @@ function TryAgain({ list }) {
 export default function AccessFields({ value, onChange, fleets, units, idPrefix, disabled }) {
   const { role, fleet_id: fleetId } = value
   const fleetKnown = !!fleets.data?.some((f) => f.fleet_id === fleetId)
-  const setRole = (next) =>
-    onChange(next === 'admin' ? { role: next, fleet_id: '', units: [] } : { ...value, role: next })
 
   return (
     <>
       <div className="field">
         <label htmlFor={`${idPrefix}-role`}>Role</label>
         <select id={`${idPrefix}-role`} className="control" disabled={disabled}
-          value={ROLES.some((r) => r.value === role) ? role : ''} onChange={(e) => setRole(e.target.value)}>
+          value={ROLES.some((r) => r.value === role) ? role : ''} onChange={(e) => onChange({ ...value, role: e.target.value })}>
           <option value="" disabled>Choose a role</option>
           {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
         </select>
@@ -75,14 +69,14 @@ export default function AccessFields({ value, onChange, fleets, units, idPrefix,
               Their current fleet {fleetId} is not in the list of fleets.
             </div>
           )}
-          <TryAgain list={fleets} />
+          {!fleets.data && fleets.error && <ReadFailed what="load the fleets" query={fleets} />}
         </div>
       )}
 
       {role === 'eu' && fleetKnown && (units.data
         ? <UnitChecks chosen={value.units} here={inFleet(units.data, fleetId)} disabled={disabled}
             onChange={(next) => onChange({ ...value, units: next })} />
-        : <TryAgain list={units} />)}
+        : units.error && <ReadFailed what="load the units" query={units} />)}
     </>
   )
 }

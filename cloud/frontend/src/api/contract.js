@@ -452,6 +452,23 @@ export function fleetLabel(u) {
   return u?.fleet_name || u?.fleet_id || null
 }
 
+// The { role, fleet_id, units } of a user row, or of what was sent for one, with
+// '' and [] for what it doesn't have.
+export function accessOf({ role, fleet_id, units }) {
+  return { role: role || '', fleet_id: fleet_id || '', units: units || [] }
+}
+
+// Whether two of them give the same access, whatever the order of the units.
+// A person who is gone (undefined) has none, so equals nobody.
+export function sameAccess(a, b) {
+  if (!a || !b) return false
+  const key = (x) => {
+    const { role, fleet_id, units } = accessOf(x)
+    return JSON.stringify([role, fleet_id, [...new Set(units)].sort()])
+  }
+  return key(a) === key(b)
+}
+
 // The API's answer for a unit the person can't see, real or not. Other 404s
 // and failures say nothing about access.
 export function isUnitNotFound(error) {

@@ -14,6 +14,7 @@ describe('a change whose re-read hangs', () => {
   const refused = () => Promise.reject(new Error('boom'))
   beforeEach(() => {
     for (const call of ['sendCommand', 'setLocation', 'clearLocation', 'setConfig', 'createFleet', 'setUnitFleet', 'createUser', 'updateUser']) api[call] = vi.fn(done)
+    api.listUsers = vi.fn(async () => ({ users: [{ email: 'a@example.com' }] }))
     for (const call of ['setMyAlerts', 'setUserPassword', 'deleteUser']) api[call] = vi.fn(refused)
   })
 
@@ -25,7 +26,7 @@ describe('a change whose re-read hangs', () => {
     ['useCreateFleet', { fleet_id: 'F', name: 'F' }, ['fleets'], 'success'],
     ['useSetUnitFleet', { unit: 'A', fleetId: null }, ['units'], 'success'],
     ['useCreateUser', { email: 'a@example.com' }, ['users'], 'success'],
-    ['useUpdateUser', { email: 'a@example.com', access: {} }, ['users'], 'success'],
+    ['useUpdateUser', { email: 'a@example.com', access: {}, opened: {} }, ['users'], 'success'],
     ['useSetUserPassword', { email: 'a@example.com', password: 'p' }, ['users'], 'error'],
     ['useDeleteUser', 'a@example.com', ['users'], 'error'],
     ['useSetMyAlerts', true, ['me', 'alerts'], 'error'],

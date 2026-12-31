@@ -1,6 +1,6 @@
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client.js'
-import { chronological, latestWithLink, isUnitNotFound } from '../api/contract.js'
+import { chronological, latestWithLink, isUnitNotFound, sameAccess } from '../api/contract.js'
 
 // A polling option for one unit's data: off once the API says the person can't
 // see the unit. Opening a page that shows the unit asks again.
@@ -189,10 +189,12 @@ export function useSetUnitFleet() {
   })
 }
 
-// The people the signed-in person may see (admin and fm).
-export function useUsers() {
+// The people the signed-in person may see (admin and fm). With `fresh` the list
+// is always read again on mount; isFetchedAfterMount says when that has ended.
+export function useUsers(fresh) {
   return useQuery({
     queryKey: ['users'],
+    refetchOnMount: fresh ? 'always' : true,
     queryFn: () => api.listUsers(),
     select: (d) => d.users || [],
   })
@@ -222,11 +224,35 @@ export function useCreateUser() {
   })
 }
 
-// access: { role, fleet_id, units }, without the fields the role doesn't have.
+// Reads the list and throws unless the person's access is still `opened`.
+async function checkAccess(qc, email, opened) {
+  let users
+  try {
+    users = (await api.listUsers()).users || []
+  } catch (e) {
+    throw new Error(`Their current access couldn't be checked, so the change was not sent. ${e.message}`)
+  }
+  await changeUsers(qc, () => users)
+  if (!sameAccess(users.find((u) => u.email === email), opened)) {
+    throw Object.assign(new Error('Their access changed, so nothing was sent.'), { accessChanged: true })
+  }
+}
+
+// Sends `access` ({ role, fleet_id, units }, without the fields the role doesn't
+// have) if the person still has the access the form was `opened` with. Calls
+// onNoAnswer when it was sent but the API didn't say what became of it.
 export function useUpdateUser() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ email, access }) => api.updateUser(email, access),
+    mutationFn: async ({ email, opened, access, onNoAnswer }) => {
+      await checkAccess(qc, email, opened)
+      try {
+        return await api.updateUser(email, access)
+      } catch (e) {
+        if (!e.status || e.status >= 500) onNoAnswer?.()
+        throw e
+      }
+    },
     onSuccess: ({ role, fleet_id, units }, { email }) => {
       const fleet = qc.getQueryData(['fleets'])?.fleets?.find((f) => f.fleet_id === fleet_id)
       const access = { role, fleet_id, fleet_name: fleet?.name ?? null, units }

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { IconUserPlus, IconTrash, IconRefresh, IconLoader2 } from '@tabler/icons-react'
 import { useAuth, ROLE_CFG } from '../contexts/AuthContext.jsx'
-import AccessFields, { accessBody, accessOf, accessProblem } from '../components/AccessFields.jsx'
+import AccessFields, { ReadFailed, accessBody, accessProblem } from '../components/AccessFields.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
 import FilterChips from '../components/FilterChips.jsx'
 import SearchInput from '../components/SearchInput.jsx'
@@ -9,11 +9,13 @@ import { useConfirm } from '../components/useConfirm.js'
 import {
   useUsers, useFleets, useUnits, useCreateUser, useUpdateUser, useSetUserPassword, useDeleteUser,
 } from '../data/hooks.js'
-import { fleetLabel, userStatusView } from '../api/contract.js'
+import { accessOf, fleetLabel, sameAccess, userStatusView } from '../api/contract.js'
 import { passwordProblem, generatePassword, PASSWORD_HINT } from '../api/password.js'
 
 const ROLE_ORDER = ['admin', 'fm', 'maint', 'eu']
 const DONE_MS = 6000
+const ACCESS_CHANGED = 'Their access changed since this was opened. Cancel and open this again to see it.'
+const ACCESS_SAVED = 'The change you sent was saved. Cancel closes this; open it again to change more.'
 
 export default function UsersPage() {
   const { role: myRole, user: me } = useAuth()
@@ -143,7 +145,7 @@ export default function UsersPage() {
       </div>
 
       {edit.asked && (
-        <EditAccessDialog confirm={edit} changedMeanwhile={updateUser.error?.status === 409}
+        <EditAccessDialog confirm={edit} lastError={updateUser.error}
           onSaved={(email) => setDone({ text: `Access for ${email} updated.` })} />
       )}
 
@@ -217,27 +219,46 @@ function NewUserForm({ onCreated, onCancel }) {
 }
 
 // Open while mounted. `confirm` was asked with the person's row, which the
-// draft starts from; later re-reads of the list leave the draft alone.
-function EditAccessDialog({ confirm, changedMeanwhile, onSaved }) {
-  const { email } = confirm.asked
+// draft starts from; later reads of the list leave the draft alone but decide
+// whether it may still be saved. `lastError` is the error of the last attempt.
+function EditAccessDialog({ confirm, lastError, onSaved }) {
+  const opened = confirm.asked
+  const { email } = opened
   const { pending, error } = confirm.dialog
-  const [access, setAccess] = useState(() => accessOf(confirm.asked))
+  const [access, setAccess] = useState(() => accessOf(opened))
+  const [unanswered, setUnanswered] = useState(null)   // sent, but no answer came
   const lists = { fleets: useFleets(true), units: useUnits() }
+  const current = useUsers(true)
+  const row = current.data?.find((u) => u.email === email)
+
+  const moved = !!current.data && !sameAccess(row, opened)
+  const saved = moved && sameAccess(row, unanswered)
+  const refused = !!error && (lastError?.status === 409 || !!lastError?.accessChanged)
+  const changed = !saved && (refused || moved)
+  const checking = current.isFetching || !current.isFetchedAfterMount
+  const checkFailed = !checking && !!current.error
+  const waiting = checking ? 'Checking their current access…' : accessProblem(access, lists)
+
   return (
     <ConfirmDialog
       {...confirm.dialog}
+      error={saved || changed ? '' : error}
       title={`Edit access for ${email}`}
       body={(
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <AccessFields idPrefix="edit" value={access} onChange={setAccess} {...lists} disabled={pending} />
-          {error && changedMeanwhile && (
-            <div>Someone else changed this person. Cancel and open this again to see their current access.</div>
+          {checkFailed && !saved && !changed && !pending && (
+            <ReadFailed what="check their current access" query={current} />
           )}
         </div>
       )}
       confirmLabel="Save access"
-      confirmDisabled={accessProblem(access, lists)}
-      onConfirm={() => confirm.send({ email, access: accessBody(access) }, () => onSaved(email))}
+      confirmDisabled={changed ? ACCESS_CHANGED : saved || checkFailed || !!waiting}
+      note={saved ? ACCESS_SAVED : changed ? null : waiting}
+      onConfirm={() => {
+        const body = accessBody(access)
+        confirm.send({ email, opened, access: body, onNoAnswer: () => setUnanswered(body) }, () => onSaved(email))
+      }}
     />
   )
 }

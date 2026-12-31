@@ -35,4 +35,11 @@ describe('ConfirmDialog', () => {
     show({ error: 'boom', pending: true })
     expect(screen.queryByRole('alert')).toBeNull()
   })
+
+  it('a reason for being disabled is shown as an error; a note is not', () => {
+    show({ confirmDisabled: 'Engine running', note: 'Loading…' })
+    expect(screen.getByText('Engine running').className).toContain('msg-err')
+    expect(screen.getByText('Loading…').className).not.toContain('msg-err')
+    expect(screen.getByRole('button', { name: 'Send' }).disabled).toBe(true)
+  })
 })

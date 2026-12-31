@@ -75,7 +75,7 @@ async function openNew() {
 async function openEdit(email) {
   await open()
   click(`Edit access for ${email}`)
-  await waitFor(() => expect(screen.queryByText(/^Loading the/)).toBeNull(), { timeout: 3000 })
+  await waitFor(() => expect(screen.queryByText(/^(Loading the|Checking their)/)).toBeNull(), { timeout: 3000 })
 }
 
 describe('table', () => {
@@ -156,6 +156,17 @@ describe('new user', () => {
     pick('Role', 'fm')
     expect(unitList()).toBeNull()
     expect(field('Fleet').value).toBe('FLEET-001')
+  })
+
+  it('choosing Admin and going back keeps the fleet and the units', async () => {
+    await openNew()
+    pick('Fleet', 'FLEET-001')
+    await waitFor(() => expect(unitList()).toBeTruthy())
+    fireEvent.click(screen.getByLabelText('A1'))
+    pick('Role', 'admin')
+    pick('Role', 'eu')
+    expect(field('Fleet').value).toBe('FLEET-001')
+    expect(shownUnits()).toEqual([['A1', true], ['A2', false]])
   })
 
   it('changing the fleet clears the chosen units', async () => {
@@ -284,6 +295,18 @@ describe('edit access', () => {
       .toHaveBeenCalledWith('driver@example.com', { role: 'eu', fleet_id: 'FLEET-001', units: [] }))
   })
 
+  it('what is still to load or to choose is not shown as an error', async () => {
+    await open()
+    const fleets = later()
+    api.listFleets.mockReturnValueOnce(fleets.promise)
+    click('Edit access for new@example.com')
+    expect((await screen.findByText('Loading the fleets…')).className).not.toContain('msg-err')
+    await act(async () => fleets.resolve({ fleets: FLEETS }))
+    expect((await screen.findByText('Choose a fleet.')).className).not.toContain('msg-err')
+    saveBlocked()
+    expect(api.updateUser).not.toHaveBeenCalled()
+  })
+
   it('a role the dashboard does not know has to be replaced', async () => {
     await openEdit('odd@example.com')
     expect(field('Role').value).toBe('')
@@ -326,22 +349,6 @@ describe('edit access', () => {
     expect(button('Save access').disabled).toBe(false)
   })
 
-  it('after a 409 the dialog keeps the draft and the message, and the list is read again', async () => {
-    await openEdit('driver@example.com')
-    api.updateUser.mockImplementation(fail('This user just changed. Try again.', 409))
-    usersAre(PEOPLE.map((u) => (u.email === 'driver@example.com' ? { ...u, role: 'fm', units: [] } : u)))
-    fireEvent.click(screen.getByLabelText('A2'))
-    click('Save access')
-    expect((await screen.findByRole('alert')).textContent).toContain('This user just changed. Try again.')
-    expect(screen.getByText(/Cancel and open this again to see their current access/)).toBeTruthy()
-    await waitFor(() => expect(row('driver@example.com').getByText('FM')).toBeTruthy())
-    expect(shownUnits()).toEqual([['A1', true], ['A2', true]])
-    click('Cancel')
-    click('Edit access for driver@example.com')
-    expect(field('Role').value).toBe('fm')
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
   it('while one save runs, no other dialog opens and its fields are locked', async () => {
     const answer = later()
     api.updateUser.mockReturnValue(answer.promise)
@@ -361,17 +368,196 @@ describe('edit access', () => {
   })
 
   it('a list read before the save that ends after it does not undo it', async () => {
-    await openEdit('mgr@example.com')
     const old = later()
-    api.listUsers.mockReturnValueOnce(old.promise).mockReturnValue(new Promise(() => {}))
-    click('Refresh')
+    const answer = later()
+    api.updateUser.mockReturnValue(answer.promise)
+    await openEdit('mgr@example.com')
     pick('Role', 'maint')
     pick('Fleet', 'FLEET-002')
     click('Save access')
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalled())
+    api.listUsers.mockReturnValueOnce(old.promise).mockReturnValue(new Promise(() => {}))
+    click('Refresh')
+    await act(async () => answer.resolve({ role: 'maint', fleet_id: 'FLEET-002', units: [] }))
     await waitFor(() => expect(row('mgr@example.com').getByText('South')).toBeTruthy())
     await act(async () => old.resolve({ users: PEOPLE }))
     expect(row('mgr@example.com').getByText('Maint')).toBeTruthy()
     expect(row('mgr@example.com').getByText('South')).toBeTruthy()
+  })
+})
+
+const CHANGED = 'Their access changed since this was opened. Cancel and open this again to see it.'
+// The list with one person's row changed, or without it (null).
+const withRow = (email, change) =>
+  PEOPLE.flatMap((u) => (u.email !== email ? [u] : change ? [{ ...u, ...change }] : []))
+const saveBlocked = () => {
+  const [save] = dialog().getAllByRole('button', { name: /^(Save access|Send again)$/ })
+  expect(save.disabled).toBe(true)
+  fireEvent.click(save)
+}
+
+describe('edit access that changed meanwhile', () => {
+  const DEMOTED = { role: 'eu', units: ['A1'] }
+
+  it('opening it on an old list reads the list and blocks saving the old role', async () => {
+    await open()
+    usersAre(withRow('mgr@example.com', DEMOTED))
+    click('Edit access for mgr@example.com')
+    await screen.findByRole('option', { name: 'South' })
+    pick('Fleet', 'FLEET-002')
+    expect(await screen.findByText(CHANGED)).toBeTruthy()
+    expect([field('Role').value, field('Fleet').value]).toEqual(['fm', 'FLEET-002'])
+    saveBlocked()
+    expect(api.updateUser).not.toHaveBeenCalled()
+    click('Cancel')
+    click('Edit access for mgr@example.com')
+    expect(field('Role').value).toBe('eu')
+    await waitFor(() => expect(shownUnits()).toEqual([['A1', true], ['A2', false]]))
+    await waitFor(() => expect(button('Save access').disabled).toBe(false))
+    expect(screen.queryByText(CHANGED)).toBeNull()
+  })
+
+  it('saving waits for the read made on opening', async () => {
+    await open()
+    const read = later()
+    api.listUsers.mockReturnValueOnce(read.promise)
+    click('Edit access for mgr@example.com')
+    await screen.findByRole('option', { name: 'North' })
+    expect(screen.getByText('Checking their current access…').className).not.toContain('msg-err')
+    saveBlocked()
+    expect(api.updateUser).not.toHaveBeenCalled()
+    await act(async () => read.resolve({ users: PEOPLE }))
+    await waitFor(() => expect(button('Save access').disabled).toBe(false))
+  })
+
+  it('when that read fails, saving stays blocked until another one works', async () => {
+    await open()
+    api.listUsers.mockImplementation(fail('boom', 500))
+    click('Edit access for mgr@example.com')
+    expect(await screen.findByText("Couldn't check their current access: boom", {}, { timeout: 3000 })).toBeTruthy()
+    saveBlocked()
+    expect(api.updateUser).not.toHaveBeenCalled()
+    usersAre(PEOPLE)
+    fireEvent.click(dialog().getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(button('Save access').disabled).toBe(false))
+    expect(screen.queryByText(/Couldn't check/)).toBeNull()
+  })
+
+  it.each([
+    ['role', { role: 'fm', units: [] }],
+    ['fleet', { fleet_id: 'FLEET-002', units: [] }],
+    ['units', { units: ['A2'] }],
+    ['whole row', null],
+  ])('a changed %s found on Save sends nothing', async (_what, change) => {
+    await openEdit('driver@example.com')
+    usersAre(withRow('driver@example.com', change))
+    fireEvent.click(screen.getByLabelText('A2'))
+    click('Save access')
+    expect(await screen.findByText(CHANGED)).toBeTruthy()
+    expect(screen.queryByText(/Couldn't send/)).toBeNull()
+    expect(shownUnits()).toEqual([['A1', true], ['A2', true]])
+    saveBlocked()
+    expect(api.updateUser).not.toHaveBeenCalled()
+  })
+
+  it('units in another order, or a new status, are not a change', async () => {
+    usersAre([person('two@example.com', 'eu', 'FLEET-001', ['A1', 'A2']), ...PEOPLE])
+    await openEdit('two@example.com')
+    usersAre([person('two@example.com', 'eu', 'FLEET-001', ['A2', 'A1'], { status: 'invited' }), ...PEOPLE])
+    pick('Role', 'fm')
+    click('Save access')
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1))
+  })
+
+  it('when the read on Save fails, nothing is sent and the dialog says so', async () => {
+    await openEdit('driver@example.com')
+    api.listUsers.mockImplementationOnce(fail('boom', 500))
+    click('Save access')
+    expect((await screen.findByRole('alert')).textContent).toMatch(/the change was not sent\. boom$/)
+    expect(api.updateUser).not.toHaveBeenCalled()
+    await waitFor(() => expect(button('Send again').disabled).toBe(false))
+    click('Send again')
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1))
+  })
+
+  it('the read on Save and the change are one locked step', async () => {
+    await openEdit('driver@example.com')
+    const read = later()
+    api.listUsers.mockReturnValueOnce(read.promise)
+    click('Save access')
+    await waitFor(() => expect(button('Sending…').disabled).toBe(true))
+    expect(button('Cancel').disabled).toBe(true)
+    expect(field('Role').disabled).toBe(true)
+    expect(api.updateUser).not.toHaveBeenCalled()
+    await act(async () => read.resolve({ users: PEOPLE }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.updateUser).toHaveBeenCalledTimes(1)
+  })
+
+  it('after a 409 the old draft stays visible and cannot be sent again', async () => {
+    await openEdit('driver@example.com')
+    api.updateUser.mockImplementation(fail('This user just changed. Try again.', 409))
+    fireEvent.click(screen.getByLabelText('A2'))
+    click('Save access')
+    expect(await screen.findByText(CHANGED)).toBeTruthy()
+    // Still so once the list has been read again, whatever it says.
+    await act(async () => {})
+    await waitFor(() => expect(api.listUsers).toHaveBeenCalledTimes(4))
+    expect(screen.getByText(CHANGED)).toBeTruthy()
+    expect(shownUnits()).toEqual([['A1', true], ['A2', true]])
+    saveBlocked()
+    expect(api.updateUser).toHaveBeenCalledTimes(1)
+    click('Cancel')
+    click('Edit access for driver@example.com')
+    await waitFor(() => expect(button('Save access').disabled).toBe(false))
+    expect(screen.queryByText(CHANGED)).toBeNull()
+  })
+})
+
+describe('edit access whose save got no answer', () => {
+  const SAVED = /^The change you sent was saved/
+  const LANDED = { units: ['A2', 'A1'] }
+
+  it('says it was saved when the list shows it', async () => {
+    await openEdit('driver@example.com')
+    api.updateUser.mockImplementation(() => {
+      usersAre(withRow('driver@example.com', LANDED))
+      return Promise.reject(new Error('No answer from the server.'))
+    })
+    fireEvent.click(screen.getByLabelText('A2'))
+    click('Save access')
+    expect((await screen.findByText(SAVED)).className).not.toContain('msg-err')
+    expect(screen.queryByText(CHANGED)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    saveBlocked()
+    expect(api.updateUser).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so too when it lands only before the next attempt', async () => {
+    await openEdit('driver@example.com')
+    api.updateUser.mockImplementation(fail('No answer from the server.'))
+    fireEvent.click(screen.getByLabelText('A2'))
+    click('Save access')
+    await waitFor(() => expect(button('Send again').disabled).toBe(false))
+    usersAre(withRow('driver@example.com', LANDED))
+    click('Send again')
+    expect(await screen.findByText(SAVED)).toBeTruthy()
+    expect(screen.queryByText(CHANGED)).toBeNull()
+    expect(api.updateUser).toHaveBeenCalledTimes(1)
+  })
+
+  it("someone else's change is still reported as one", async () => {
+    await openEdit('driver@example.com')
+    api.updateUser.mockImplementation(() => {
+      usersAre(withRow('driver@example.com', { role: 'fm', units: [] }))
+      return Promise.reject(new Error('No answer from the server.'))
+    })
+    fireEvent.click(screen.getByLabelText('A2'))
+    click('Save access')
+    expect(await screen.findByText(CHANGED)).toBeTruthy()
+    expect(screen.queryByText(SAVED)).toBeNull()
+    saveBlocked()
+    expect(api.updateUser).toHaveBeenCalledTimes(1)
   })
 })
 
