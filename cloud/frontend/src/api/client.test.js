@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { realApi as api, setTokens, clearTokens } from './client.js'
+import { realApi as api, setTokens, clearTokens, loadRefreshToken, onTokenRefresh } from './client.js'
 
 beforeEach(() => {
   global.fetch = vi.fn(() =>
@@ -154,8 +154,8 @@ describe('the time limit', () => {
     expect(o.error.message).toBe('The server took too long to answer.')
   })
 
-  it('covers an answer whose body never ends', async () => {
-    global.fetch = vi.fn(() => Promise.resolve({ ok: true, status: 200, json: never }))
+  it.each([200, 500])('covers an answer (%i) whose body never ends', async (code) => {
+    global.fetch = vi.fn(() => Promise.resolve({ ok: code < 400, status: code, json: never }))
     const o = outcome(api.sendCommand('A', {}))
     await vi.advanceTimersByTimeAsync(20000)
     expect(o.error.message).toBe(UNKNOWN)
@@ -175,7 +175,7 @@ describe('the time limit', () => {
     global.fetch = vi.fn((url) => (url.endsWith('/auth/refresh') ? new Promise((r) => { refreshed = r }) : status(401)))
     const o = outcome(api.sendCommand('A', { apu_command: 'climate' }))
     await vi.advanceTimersByTimeAsync(20000)
-    expect(o.error.message).toBe(UNKNOWN)
+    expect(o.error.message).toBe('The server took too long to answer.')
     refreshed({ ok: true, status: 200, json: () => Promise.resolve({ token: 'new' }) })
     await vi.advanceTimersByTimeAsync(20000)
     expect(urls()).toEqual(['/fleet/units/A/command', '/auth/refresh'])
@@ -208,7 +208,7 @@ describe('the time limit', () => {
     const third = outcome(api.getLatest('A'))
     await vi.advanceTimersByTimeAsync(5000)
     expect(first.error.message).toBe('The server took too long to answer.')
-    expect(second.error.message).toBe(UNKNOWN)
+    expect(second.error.message).toBe('The server took too long to answer.')
     expect(third.error.message).toBe('The server took too long to answer.')
     expect(replace).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
@@ -265,8 +265,335 @@ describe('without a network', () => {
       .toThrow("You're offline. It may or may not have been sent. Check the unit before trying again.")
   })
 
-  it('a failure while online keeps its own message', async () => {
+  it('a read that fails while online keeps its own message', async () => {
     global.fetch = vi.fn(failed)
-    await expect(api.sendCommand('A', {})).rejects.toThrow('Failed to fetch')
+    await expect(api.getLatest('A')).rejects.toThrow('Failed to fetch')
+  })
+})
+
+const answer = (status, body) => ({ ok: status < 400, status, json: () => Promise.resolve(body) })
+const unreadable = (status) => ({ ok: status < 400, status, json: () => Promise.reject(new SyntaxError('not json')) })
+const UNSURE = 'No answer from the server. It may or may not have been sent. Check the unit before trying again.'
+const RENEW = "Couldn't renew your sign-in. Check your connection and try again."
+const lost = () => Promise.reject(new TypeError('Failed to fetch'))
+const failure = (p) => p.then(() => { throw new Error('was answered') }, (e) => e)
+const flush = () => new Promise((r) => { setTimeout(r, 0) })
+
+describe('a write whose outcome is unknown', () => {
+  beforeEach(() => { clearTokens(); return () => { vi.restoreAllMocks(); clearTokens() } })
+
+  it('says so when the connection is lost, though the browser is online', async () => {
+    global.fetch = vi.fn(lost)
+    expect((await failure(api.sendCommand('A', {}))).message).toBe(UNSURE)
+  })
+
+  it.each([502, 503, 504])('says so on %i, whatever the body, and keeps the status', async (status) => {
+    for (const res of [answer(status, { error: 'Bad gateway' }), unreadable(status)]) {
+      global.fetch = vi.fn(async () => res)
+      expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: UNSURE, status })
+    }
+  })
+
+  it('says so on a 503 without waiting for its body', async () => {
+    global.fetch = vi.fn(async () => ({ ok: false, status: 503, json: () => new Promise(() => {}) }))
+    expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: UNSURE, status: 503 })
+  })
+
+  it('says so when a success cannot be read', async () => {
+    global.fetch = vi.fn(async () => unreadable(200))
+    expect((await failure(api.sendCommand('A', {}))).message).toBe(UNSURE)
+  })
+
+  it.each([400, 409, 500])('is not one the server answered with %i', async (status) => {
+    global.fetch = vi.fn(async () => answer(status, { error: 'boom' }))
+    expect(await failure(api.sendCommand('A', {}))).toMatchObject({ message: 'boom', status })
+  })
+
+  it('is not one that began offline, even if the browser is back when it fails', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    global.fetch = vi.fn(() => { online.mockReturnValue(true); return lost() })
+    expect((await failure(api.sendCommand('A', {}))).message)
+      .toBe("You're offline. Check your internet connection and try again.")
+  })
+
+  it('is not a read or an /auth/ call', async () => {
+    global.fetch = vi.fn(async () => answer(503, { error: 'busy' }))
+    expect(await failure(api.getLatest('A'))).toMatchObject({ message: 'busy', status: 503 })
+    expect(await failure(api.login('a@b.co', 'p'))).toMatchObject({ message: 'busy', status: 503 })
+    global.fetch = vi.fn(lost)
+    expect((await failure(api.login('a@b.co', 'p'))).message).toBe('Failed to fetch')
+  })
+})
+
+describe('sessions', () => {
+  let replace, listener, held
+  const calls = (end) => global.fetch.mock.calls.filter(([url]) => url.endsWith(end))
+  const bearer = ([, opts]) => opts.headers.Authorization
+  // Answers what `routes` names; a route may hold its answer in `held`.
+  const serve = (routes) => {
+    global.fetch = vi.fn((url, opts) => {
+      const key = Object.keys(routes).find((end) => url.endsWith(end))
+      return Promise.resolve(routes[key](opts))
+    })
+  }
+  const hold = (name) => () => new Promise((r) => { held[name] = r })
+  const byToken = (token) => (opts) => (bearer([0, opts]) === `Bearer ${token}` ? answer(200, { ok: 1 }) : answer(401, { error: 'Invalid or expired token' }))
+
+  beforeEach(() => {
+    clearTokens()
+    held = {}
+    replace = vi.fn()
+    listener = vi.fn()
+    vi.stubGlobal('location', { replace })
+    onTokenRefresh(listener)
+    return () => { onTokenRefresh(null); vi.unstubAllGlobals(); vi.restoreAllMocks(); clearTokens() }
+  })
+
+  const signInB = () => {
+    clearTokens()
+    setTokens('B1', 'rtB')
+    localStorage.setItem('eco_user', 'B')
+  }
+  const expectB = async () => {
+    expect(listener).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+    expect(localStorage.getItem('eco_rt')).toBe('rtB')
+    expect(localStorage.getItem('eco_user')).toBe('B')
+    serve({ '/latest': byToken('B1') })
+    await api.getLatest('A')
+    expect(bearer(global.fetch.mock.calls[0])).toBe('Bearer B1')
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+  }
+
+  // A's command, waiting for A's refresh. `ready` resolves once it has failed,
+  // with its `error`.
+  const started = async () => {
+    setTokens('A1', 'rtA')
+    serve({ '/auth/refresh': hold('refresh'), '/command': () => answer(401, {}) })
+    const a = {}
+    a.ready = failure(api.sendCommand('A', { apu_command: 'climate' })).then((e) => { a.error = e })
+    await flush()
+    expect(calls('/auth/refresh')).toHaveLength(1)
+    return a
+  }
+
+  it.each([
+    ['a logout and a sign-in', signInB],
+    ['a sign-in over the open session', () => { setTokens('B1', 'rtB'); localStorage.setItem('eco_user', 'B') }],
+  ])("a refresh that ends after %s changes nothing, and the waiting command isn't sent", async (_name, change) => {
+    const a = await started()
+    change()
+    held.refresh(answer(200, { token: 'A2' }))
+    await a.ready
+    expect(a.error).toBeInstanceOf(Error)
+    expect(a.error.message).not.toMatch(/may or may not/)
+    expect(calls('/command')).toHaveLength(1)
+    await expectB()
+  })
+
+  it('a refresh whose body is read after the next sign-in changes nothing', async () => {
+    const a = await started()
+    let body
+    held.refresh({ ok: true, status: 200, json: () => new Promise((r) => { body = r }) })
+    await flush()
+    signInB()
+    body({ token: 'A2' })
+    await a.ready
+    expect(calls('/command')).toHaveLength(1)
+    await expectB()
+  })
+
+  it.each([401, 500])('a refresh answered %i after the next sign-in leaves it alone', async (status) => {
+    const a = await started()
+    signInB()
+    held.refresh(answer(status, {}))
+    await a.ready
+    expect(calls('/command')).toHaveLength(1)
+    await expectB()
+  })
+
+  it("a command's 401 after the next sign-in is not refreshed or sent again", async () => {
+    setTokens('A1', 'rtA')
+    serve({ '/command': hold('command'), '/auth/refresh': () => answer(200, { token: 'B2' }) })
+    const error = failure(api.sendCommand('A', { apu_command: 'climate' }))
+    signInB()
+    held.command(answer(401, {}))
+    expect((await error).message).not.toMatch(/may or may not/)
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    await expectB()
+  })
+
+  it('an answer after the next sign-in is rejected', async () => {
+    setTokens('A1', 'rtA')
+    serve({ '/latest': hold('read'), '/command': hold('command') })
+    const read = failure(api.getLatest('A'))
+    const write = failure(api.sendCommand('A', {}))
+    signInB()
+    held.read(answer(200, { secret: 'A' }))
+    held.command(answer(200, {}))
+    expect((await read).message).toBe('The sign-in changed before the server answered.')
+    expect((await write).message).toBe('The sign-in changed before the server answered. It may or may not have been sent. Check the unit before trying again.')
+    await expectB()
+  })
+
+  it('an answer whose body is read after the next sign-in is rejected', async () => {
+    setTokens('A1', 'rtA')
+    let body
+    serve({ '/latest': () => ({ ok: true, status: 200, json: () => new Promise((r) => { body = r }) }) })
+    const read = failure(api.getLatest('A'))
+    await flush()
+    signInB()
+    body({ secret: 'A' })
+    expect((await read).message).toBe('The sign-in changed before the server answered.')
+  })
+
+  it("the second try's answer after the next sign-in is rejected", async () => {
+    setTokens('A1', 'rtA')
+    serve({
+      '/auth/refresh': () => answer(200, { token: 'A2' }),
+      '/latest': (opts) => (bearer([0, opts]) === 'Bearer A2' ? hold('second')() : answer(401, {})),
+    })
+    const read = failure(api.getLatest('A'))
+    await flush()
+    signInB()
+    listener.mockClear()   // A's refresh was in A's session
+    held.second(answer(401, {}))
+    expect((await read).message).toBe('The sign-in changed before the server answered.')
+    expect(calls('/auth/refresh')).toHaveLength(1)
+    await expectB()
+  })
+
+  it("the next session's refresh is its own while the last one's still runs", async () => {
+    const a = await started()
+    const endA = held.refresh
+    signInB()
+    serve({ '/auth/refresh': hold('refresh'), '/latest': byToken('B2') })
+    const b = api.getLatest('A')
+    await flush()
+    endA(answer(200, { token: 'A2' }))
+    await a.ready
+    held.refresh(answer(200, { token: 'B2' }))
+    expect(await b).toEqual({ ok: 1 })
+    expect(JSON.parse(calls('/auth/refresh')[0][1].body)).toEqual({ refresh_token: 'rtB' })
+    expect(listener.mock.calls).toEqual([['B2']])
+  })
+
+  it.each([[200, { token: 'A2' }], [401, {}]])('after a logout, a refresh answered %i does nothing', async (status, body) => {
+    const a = await started()
+    clearTokens()
+    localStorage.setItem('eco_user', 'kept')
+    held.refresh(answer(status, body))
+    await a.ready
+    expect(a.error).toBeInstanceOf(Error)
+    expect(calls('/command')).toHaveLength(1)
+    expect(listener).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+    expect(localStorage.getItem('eco_rt')).toBeNull()
+    expect(localStorage.getItem('eco_user')).toBe('kept')
+    serve({ '/latest': () => answer(200, {}) })
+    await api.getLatest('A')
+    expect(bearer(global.fetch.mock.calls[0])).toBeUndefined()
+  })
+
+  it("after a logout, a command's 401 does nothing", async () => {
+    setTokens('A1', 'rtA')
+    serve({ '/command': hold('command') })
+    const error = failure(api.sendCommand('A', {}))
+    clearTokens()
+    held.command(answer(401, {}))
+    await error
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('a stored refresh token starts the app: one refresh, then every request goes out', async () => {
+    localStorage.setItem('eco_rt', 'stored')
+    expect(loadRefreshToken()).toBe('stored')
+    serve({ '/auth/refresh': () => answer(200, { token: 'T' }), '/latest': byToken('T'), '/units': byToken('T') })
+    const both = [api.getLatest('A'), api.listUnits()]
+    loadRefreshToken()   // the provider's effect may run again
+    expect(await Promise.all(both)).toEqual([{ ok: 1 }, { ok: 1 }])
+    expect(calls('/auth/refresh')).toHaveLength(1)
+    expect(JSON.parse(calls('/auth/refresh')[0][1].body)).toEqual({ refresh_token: 'stored' })
+    expect(listener.mock.calls).toEqual([['T']])
+  })
+
+  describe('signing out', () => {
+    const kept = () => {
+      expect(replace).not.toHaveBeenCalled()
+      expect(localStorage.getItem('eco_rt')).toBe('rtA')
+    }
+
+    it.each([
+      ['a lost connection', lost],
+      ['a 500', () => answer(500, { error: 'Internal server error' })],
+      ['a 503', () => answer(503, {})],
+      ['a success that cannot be read', () => unreadable(200)],
+      ['a success without a token', () => answer(200, {})],
+    ])('is not caused by a refresh with %s, and the write was not sent', async (_name, refresh) => {
+      setTokens('A1', 'rtA')
+      serve({ '/auth/refresh': refresh, '/command': () => answer(401, {}) })
+      const errors = await Promise.all([failure(api.sendCommand('A', {})), failure(api.sendCommand('A', {}))])
+      expect(errors.map((e) => e.message)).toEqual([RENEW, RENEW])
+      expect(calls('/command')).toHaveLength(2)
+      expect(listener).not.toHaveBeenCalled()
+      kept()
+      serve({ '/auth/refresh': () => answer(200, { token: 'A2' }), '/latest': byToken('A2') })
+      expect(await api.getLatest('A')).toEqual({ ok: 1 })
+    })
+
+    it('is not caused by going offline during the refresh', async () => {
+      setTokens('A1', 'rtA')
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      serve({ '/auth/refresh': () => { online.mockReturnValue(false); return lost() }, '/command': () => answer(401, {}) })
+      expect((await failure(api.sendCommand('A', {}))).message)
+        .toBe("You're offline. Check your internet connection and try again.")
+      kept()
+    })
+
+    it.each([
+      ['a lost connection', lost, { message: UNSURE }],
+      ['a 503', () => answer(503, {}), { message: UNSURE, status: 503 }],
+      ['a 409', () => answer(409, { error: 'taken' }), { message: 'taken', status: 409 }],
+      ['a 401', () => answer(401, { error: 'Invalid or expired token' }), { message: 'Invalid or expired token', status: 401 }],
+    ])('is not caused by a second try with %s', async (_name, second, expected) => {
+      setTokens('A1', 'rtA')
+      serve({
+        '/auth/refresh': () => answer(200, { token: 'A2' }),
+        '/command': (opts) => (bearer([0, opts]) === 'Bearer A2' ? second() : answer(401, {})),
+      })
+      expect(await failure(api.sendCommand('A', {}))).toMatchObject(expected)
+      expect(calls('/auth/refresh')).toHaveLength(1)
+      expect(calls('/command')).toHaveLength(2)
+      kept()
+    })
+
+    it('happens once for requests that share a refused refresh', async () => {
+      setTokens('A1', 'rtA')
+      serve({ '/auth/refresh': () => answer(401, {}), '/latest': () => answer(401, {}), '/command': () => answer(401, {}) })
+      const errors = await Promise.all([failure(api.getLatest('A')), failure(api.sendCommand('A', {}))])
+      expect(errors.map((e) => e.message)).toEqual(['Session expired', 'Session expired'])
+      expect(replace.mock.calls).toEqual([['/login']])
+      expect(localStorage.getItem('eco_rt')).toBeNull()
+    })
+
+    it('happens on a 401 without a refresh token', async () => {
+      setTokens('A1')
+      localStorage.setItem('eco_user', 'A')
+      serve({ '/latest': () => answer(401, {}) })
+      expect((await failure(api.getLatest('A'))).message).toBe('Session expired')
+      expect(replace.mock.calls).toEqual([['/login']])
+      expect(localStorage.getItem('eco_user')).toBeNull()
+      expect(global.fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([['signed in', 'rtA'], ['signed out', undefined]])('is not caused by a wrong password (%s)', async (_name, rt) => {
+      if (rt) setTokens('A1', rt)
+      serve({ '/auth/login': () => answer(401, { error: 'Invalid credentials' }) })
+      expect(await failure(api.login('a@b.co', 'p'))).toMatchObject({ message: 'Invalid credentials', status: 401 })
+      expect(global.fetch).toHaveBeenCalledTimes(1)
+      expect(replace).not.toHaveBeenCalled()
+      expect(localStorage.getItem('eco_rt')).toBe(rt ?? null)
+    })
   })
 })
