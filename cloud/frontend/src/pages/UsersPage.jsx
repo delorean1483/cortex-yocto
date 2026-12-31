@@ -1,119 +1,48 @@
 import { useState, useEffect } from 'react'
 import { IconUserPlus, IconTrash, IconRefresh, IconLoader2 } from '@tabler/icons-react'
-import { api } from '../api/client.js'
 import { useAuth, ROLE_CFG } from '../contexts/AuthContext.jsx'
+import AccessFields, { accessBody, accessOf, accessProblem } from '../components/AccessFields.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
 import FilterChips from '../components/FilterChips.jsx'
 import SearchInput from '../components/SearchInput.jsx'
-import { userStatusView, assignableRoles } from '../api/contract.js'
+import { useConfirm } from '../components/useConfirm.js'
+import {
+  useUsers, useFleets, useUnits, useCreateUser, useUpdateUser, useSetUserPassword, useDeleteUser,
+} from '../data/hooks.js'
+import { fleetLabel, userStatusView } from '../api/contract.js'
 import { passwordProblem, generatePassword, PASSWORD_HINT } from '../api/password.js'
 
 const ROLE_ORDER = ['admin', 'fm', 'maint', 'eu']
+const DONE_MS = 6000
 
 export default function UsersPage() {
   const { role: myRole, user: me } = useAuth()
-  const [users, setUsers]       = useState([])
-  const [loading, setLoading]   = useState(false)
-  const [msg, setMsg]           = useState('')
+  const isAdmin = myRole === 'admin'
+  const list = useUsers()
+  const users = list.data || []
+  const [done, setDone]         = useState(null)   // { text } of the last change
   const [showForm, setShowForm] = useState(false)
-  const [delEmail, setDelEmail] = useState(null)   // pending delete confirmation
-  const [deleting, setDeleting] = useState(false)
   const [q, setQ]               = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
-  const [roleEdit, setRoleEdit] = useState(null)   // { email, role } pending role change
-  const [roleSaving, setRoleSaving] = useState(false)
-  const [pwEdit, setPwEdit]     = useState(null)   // { email, password } pending password reset
-  const [pwSaving, setPwSaving] = useState(false)
 
-  // Create form
-  const [fEmail, setFEmail]     = useState('')
-  const [fRole, setFRole]       = useState('eu')
-  const [fPass, setFPass]       = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  // Each is opened with the person's row of the list.
+  const updateUser  = useUpdateUser()
+  const edit        = useConfirm(updateUser)
+  const setPassword = useSetUserPassword()
+  const reset       = useConfirm(setPassword)
+  const deleteUser  = useDeleteUser()
+  const removal     = useConfirm(deleteUser)
 
-  const isAdmin = myRole === 'admin'
-
-  useEffect(() => { fetchUsers() }, [])
-
-  async function fetchUsers() {
-    setLoading(true)
-    try {
-      const d = await api.listUsers()
-      setUsers(d.users || [])
-    } catch (e) {
-      setMsg(`Error: ${e.message}`)
-    } finally {
-      setLoading(false)
-    }
+  // The dialog that is open has to end first.
+  const ask = (confirm, person) => {
+    if (![edit, reset, removal].some((c) => c.asked)) confirm.ask(person)
   }
 
-  async function handleCreate(e) {
-    e.preventDefault()
-    setSubmitting(true)
-    setMsg('')
-    try {
-      await api.createUser({ email: fEmail, role: fRole, password: fPass })
-      setMsg(`User ${fEmail} created.`)
-      setFEmail(''); setFPass('')
-      setShowForm(false)
-      fetchUsers()
-      setTimeout(() => setMsg(''), 4000)
-    } catch (err) {
-      setMsg(`Error: ${err.message}`)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  async function doRoleChange() {
-    const { email, role } = roleEdit
-    setRoleSaving(true)
-    setMsg('')
-    try {
-      await api.updateUser(email, { role })
-      setUsers(prev => prev.map(u => u.email === email ? { ...u, role } : u))
-    } catch (err) {
-      setMsg(`Error: ${err.message}`)
-    } finally {
-      setRoleSaving(false)
-      setRoleEdit(null)
-    }
-  }
-
-  async function doSetPassword() {
-    const { email, password } = pwEdit
-    setPwSaving(true)
-    setMsg('')
-    try {
-      await api.setUserPassword(email, password)
-      setMsg(`Password for ${email} updated. Share it with them directly.`)
-      setTimeout(() => setMsg(''), 6000)
-    } catch (err) {
-      setMsg(`Error: ${err.message}`)
-    } finally {
-      setPwSaving(false)
-      setPwEdit(null)
-    }
-  }
-
-  async function doDelete() {
-    const email = delEmail
-    setDeleting(true)
-    setMsg('')
-    try {
-      await api.deleteUser(email)
-      setUsers(prev => prev.filter(u => u.email !== email))
-      setMsg(`User ${email} deleted.`)
-      setTimeout(() => setMsg(''), 3000)
-    } catch (err) {
-      setMsg(`Error: ${err.message}`)
-    } finally {
-      setDeleting(false)
-      setDelEmail(null)
-    }
-  }
-
-  const pwProblem = pwEdit ? passwordProblem(pwEdit.password) : null
+  useEffect(() => {
+    if (!done) return undefined
+    const timer = setTimeout(() => setDone(null), DONE_MS)
+    return () => clearTimeout(timer)
+  }, [done])
 
   const needle = q.trim().toLowerCase()
   const visible = users.filter(u =>
@@ -129,8 +58,8 @@ export default function UsersPage() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <SearchInput value={q} onChange={setQ} placeholder="Filter by email" width={280} />
         <FilterChips label="Role" options={roleOptions} value={roleFilter} onChange={setRoleFilter} />
-        <button className="btn" style={{ padding: 0, width: 36 }} aria-label="Refresh" title="Refresh" onClick={fetchUsers}>
-          <IconRefresh size={16} className={loading ? 'spin' : undefined} />
+        <button className="btn" style={{ padding: 0, width: 36 }} aria-label="Refresh" title="Refresh" onClick={() => list.refetch()}>
+          <IconRefresh size={16} className={list.isFetching ? 'spin' : undefined} />
         </button>
         {isAdmin && !showForm && (
           <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setShowForm(true)}>
@@ -140,50 +69,20 @@ export default function UsersPage() {
       </div>
 
       {showForm && isAdmin && (
-        <div className="card">
-          <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 12 }}>New user</div>
-          <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <div className="field" style={{ flex: 2, minWidth: 180 }}>
-                <label htmlFor="nu-email">Email</label>
-                <input id="nu-email" className="control" type="email" required value={fEmail}
-                  onChange={e => setFEmail(e.target.value)} placeholder="user@example.com" />
-              </div>
-              <div className="field">
-                <label htmlFor="nu-role">Role</label>
-                <select id="nu-role" className="control" value={fRole} onChange={e => setFRole(e.target.value)}>
-                  {assignableRoles('admin').map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-                </select>
-              </div>
-              <div className="field" style={{ flex: 1, minWidth: 140 }}>
-                <label htmlFor="nu-pass">Initial password</label>
-                <input id="nu-pass" className="control" type="password" required minLength={12} value={fPass}
-                  onChange={e => setFPass(e.target.value)} placeholder="Min 12 chars" />
-              </div>
-            </div>
-            <div style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>
-              No welcome email is sent — share credentials with the user directly.
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? <IconLoader2 size={16} className="spin" /> : <IconUserPlus size={16} />}
-                Create
-              </button>
-              <button type="button" className="btn" onClick={() => setShowForm(false)}>Cancel</button>
-            </div>
-          </form>
-        </div>
+        <NewUserForm onCancel={() => setShowForm(false)} onCreated={(email) => {
+          setShowForm(false)
+          setDone({ text: `User ${email} created.` })
+        }} />
       )}
 
-      {msg && (
-        <div style={{ fontSize: 14, color: msg.startsWith('Error') ? 'var(--err)' : 'var(--ok)' }}>{msg}</div>
-      )}
+      {done && <div role="status" className="msg-ok">{done.text}</div>}
+      {list.error && <div role="alert" className="msg-err">Couldn't load the users: {list.error.message}</div>}
 
       <div className="panel panel-x">
-        {loading && <div className="notice">Loading…</div>}
-        {!loading && users.length === 0 && <div className="notice">No users found.</div>}
-        {!loading && users.length > 0 && visible.length === 0 && <div className="notice">No users match.</div>}
-        {!loading && visible.length > 0 && (
+        {list.isLoading && <div className="notice">Loading…</div>}
+        {list.data && users.length === 0 && <div className="notice">No users found.</div>}
+        {users.length > 0 && visible.length === 0 && <div className="notice">No users match.</div>}
+        {visible.length > 0 && (
           <table className="dtbl roomy">
             <thead>
               <tr>
@@ -198,7 +97,7 @@ export default function UsersPage() {
               {visible.map(u => {
                 const st = userStatusView(u.status)
                 const isMe = u.email === me?.email
-                const hasFleet = u.fleet && u.fleet !== '—'
+                const fleet = fleetLabel(u)
                 return (
                   <tr key={u.email}>
                     <td className="strong">
@@ -211,23 +110,24 @@ export default function UsersPage() {
                       </span>
                     </td>
                     <td>
-                      {hasFleet ? u.fleet : <span className="subline">All fleets</span>}
+                      {u.role === 'admin' ? <span className="subline">All fleets</span>
+                        : fleet || <span className="badge badge-sm t-warn">No fleet</span>}
                     </td>
                     <td><span className={`badge badge-sm t-${st.tone}`}>{st.label}</span></td>
                     {isAdmin && (
                       <td className="num">
                         {!isMe && (
                           <span style={{ display: 'inline-flex', gap: 8 }}>
-                            <button className="btn btn-sm" aria-label={`Change role for ${u.email}`}
-                              onClick={() => setRoleEdit({ email: u.email, role: u.role })}>
-                              Change role
+                            <button className="btn btn-sm" aria-label={`Edit access for ${u.email}`}
+                              onClick={() => ask(edit, u)}>
+                              Edit access
                             </button>
                             <button className="btn btn-sm" aria-label={`Reset password for ${u.email}`}
-                              onClick={() => setPwEdit({ email: u.email, password: generatePassword() })}>
+                              onClick={() => ask(reset, u)}>
                               Reset password
                             </button>
                             <button className="btn btn-sm btn-red" aria-label={`Delete ${u.email}`}
-                              onClick={() => setDelEmail(u.email)}>
+                              onClick={() => ask(removal, u)}>
                               <IconTrash size={16} />
                             </button>
                           </span>
@@ -242,67 +142,141 @@ export default function UsersPage() {
         )}
       </div>
 
-      <ConfirmDialog
-        open={!!roleEdit}
-        title="Change role"
-        body={roleEdit && (
-          <div className="field">
-            <label htmlFor="role-edit">New role</label>
-            <select id="role-edit" className="control" value={roleEdit.role}
-              onChange={e => setRoleEdit({ ...roleEdit, role: e.target.value })}>
-              {assignableRoles(myRole).map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </select>
-          </div>
-        )}
-        confirmLabel="Change role"
-        pending={roleSaving}
-        onConfirm={doRoleChange}
-        onCancel={() => setRoleEdit(null)}
-      />
+      {edit.asked && (
+        <EditAccessDialog confirm={edit} changedMeanwhile={updateUser.error?.status === 409}
+          onSaved={(email) => setDone({ text: `Access for ${email} updated.` })} />
+      )}
+
+      {reset.asked && (
+        <ResetPasswordDialog confirm={reset}
+          onSaved={(email) => setDone({ text: `Password for ${email} updated. Share it with them directly.` })} />
+      )}
 
       <ConfirmDialog
-        open={!!pwEdit}
-        title="Reset password"
-        body={pwEdit && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="field">
-              <label htmlFor="pw-edit">New password</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input id="pw-edit" className="control" type="text" autoComplete="off" spellCheck={false}
-                  style={{ flex: 1, minWidth: 0 }} value={pwEdit.password}
-                  onChange={e => setPwEdit({ ...pwEdit, password: e.target.value })} />
-                <button type="button" className="btn"
-                  onClick={() => setPwEdit({ ...pwEdit, password: generatePassword() })}>
-                  Generate
-                </button>
-              </div>
-            </div>
-            <div style={{ fontSize: 14, color: pwProblem ? 'var(--err)' : 'var(--color-text-tertiary)' }}>
-              {pwProblem || PASSWORD_HINT}
-            </div>
-            <div>
-              For {pwEdit.email}. Works right away; copy it and share it with them directly.
-              They can choose their own later with "Forgot password?" on the sign-in page.
-            </div>
-          </div>
-        )}
-        confirmLabel="Set password"
-        confirmDisabled={!!pwProblem}
-        pending={pwSaving}
-        onConfirm={doSetPassword}
-        onCancel={() => setPwEdit(null)}
-      />
-
-      <ConfirmDialog
-        open={!!delEmail}
+        {...removal.dialog}
         title="Delete user"
-        body={`Delete user ${delEmail}? This removes their account and access.`}
+        body={`Delete user ${removal.asked?.email}? This removes their account and access.`}
         confirmLabel="Delete user"
         danger
-        pending={deleting}
-        onConfirm={doDelete}
-        onCancel={() => setDelEmail(null)}
+        onConfirm={() => {
+          const { email } = removal.asked
+          removal.send(email, () => setDone({ text: `User ${email} deleted.` }))
+        }}
       />
     </>
+  )
+}
+
+function NewUserForm({ onCreated, onCancel }) {
+  const [email, setEmail]       = useState('')
+  const [password, setPassword] = useState('')
+  const [access, setAccess]     = useState(accessOf({ role: 'eu' }))
+  const lists = { fleets: useFleets(true), units: useUnits() }
+  const create = useCreateUser()
+  const sending = create.isPending
+  const problem = accessProblem(access, lists)
+
+  const submit = (e) => {
+    e.preventDefault()
+    if (sending || problem) return
+    create.mutate({ email, password, ...accessBody(access) }, { onSuccess: (user) => onCreated(user.email) })
+  }
+
+  return (
+    <div className="card">
+      <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 12 }}>New user</div>
+      <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+          <div className="field" style={{ flex: 2, minWidth: 180 }}>
+            <label htmlFor="nu-email">Email</label>
+            <input id="nu-email" className="control" type="email" required disabled={sending} value={email}
+              onChange={e => setEmail(e.target.value)} placeholder="user@example.com" />
+          </div>
+          <div className="field" style={{ flex: 1, minWidth: 140 }}>
+            <label htmlFor="nu-pass">Initial password</label>
+            <input id="nu-pass" className="control" type="password" required minLength={12} disabled={sending}
+              value={password} onChange={e => setPassword(e.target.value)} placeholder="Min 12 chars" />
+          </div>
+        </div>
+        <AccessFields idPrefix="nu" value={access} onChange={setAccess} {...lists} disabled={sending} />
+        <div style={{ fontSize: 14, color: 'var(--color-text-tertiary)' }}>
+          No welcome email is sent — share credentials with the user directly.
+        </div>
+        {create.error && <div role="alert" className="msg-err">Couldn't create the user: {create.error.message}</div>}
+        {problem && <div role="status" style={{ fontSize: 14, color: 'var(--color-text-secondary)' }}>{problem}</div>}
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="submit" className="btn btn-primary" disabled={sending || !!problem}>
+            {sending ? <IconLoader2 size={16} className="spin" /> : <IconUserPlus size={16} />}
+            Create
+          </button>
+          <button type="button" className="btn" disabled={sending} onClick={onCancel}>Cancel</button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+// Open while mounted. `confirm` was asked with the person's row, which the
+// draft starts from; later re-reads of the list leave the draft alone.
+function EditAccessDialog({ confirm, changedMeanwhile, onSaved }) {
+  const { email } = confirm.asked
+  const { pending, error } = confirm.dialog
+  const [access, setAccess] = useState(() => accessOf(confirm.asked))
+  const lists = { fleets: useFleets(true), units: useUnits() }
+  return (
+    <ConfirmDialog
+      {...confirm.dialog}
+      title={`Edit access for ${email}`}
+      body={(
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <AccessFields idPrefix="edit" value={access} onChange={setAccess} {...lists} disabled={pending} />
+          {error && changedMeanwhile && (
+            <div>Someone else changed this person. Cancel and open this again to see their current access.</div>
+          )}
+        </div>
+      )}
+      confirmLabel="Save access"
+      confirmDisabled={accessProblem(access, lists)}
+      onConfirm={() => confirm.send({ email, access: accessBody(access) }, () => onSaved(email))}
+    />
+  )
+}
+
+// Open while mounted, like EditAccessDialog.
+function ResetPasswordDialog({ confirm, onSaved }) {
+  const { email } = confirm.asked
+  const { pending } = confirm.dialog
+  const [password, setPassword] = useState(generatePassword)
+  const problem = passwordProblem(password)
+  return (
+    <ConfirmDialog
+      {...confirm.dialog}
+      title="Reset password"
+      body={(
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="field">
+            <label htmlFor="pw-edit">New password</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input id="pw-edit" className="control" type="text" autoComplete="off" spellCheck={false}
+                style={{ flex: 1, minWidth: 0 }} disabled={pending} value={password}
+                onChange={e => setPassword(e.target.value)} />
+              <button type="button" className="btn" disabled={pending} onClick={() => setPassword(generatePassword())}>
+                Generate
+              </button>
+            </div>
+          </div>
+          <div style={{ fontSize: 14, color: problem ? 'var(--err)' : 'var(--color-text-tertiary)' }}>
+            {problem || PASSWORD_HINT}
+          </div>
+          <div>
+            For {email}. Works right away; copy it and share it with them directly.
+            They can choose their own later with "Forgot password?" on the sign-in page.
+          </div>
+        </div>
+      )}
+      confirmLabel="Set password"
+      confirmDisabled={!!problem}
+      onConfirm={() => confirm.send({ email, password }, () => onSaved(email))}
+    />
   )
 }

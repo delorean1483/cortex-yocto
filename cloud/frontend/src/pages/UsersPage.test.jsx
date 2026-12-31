@@ -1,150 +1,463 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { QueryClientProvider } from '@tanstack/react-query'
 
-const deleteUser = vi.fn(() => Promise.resolve({}))
-const updateUser = vi.fn(() => Promise.resolve({}))
-const setUserPassword = vi.fn(() => Promise.resolve({}))
-vi.mock('../api/client.js', () => ({
-  api: {
-    listUsers: () => Promise.resolve({
-      users: [
-        { email: 'tech@ecofleet.io', role: 'maint', status: 'CONFIRMED' },
-        { email: 'me@ecofleet.io', role: 'admin', status: 'CONFIRMED' },
-        { email: 'mgr@fleet1.com', role: 'fm', fleet: 'FLEET-001', status: 'invited' },
-        { email: 'odd@fleet1.com', role: 'superadmin', fleet: '—', status: 'active' },
-      ],
-    }),
-    deleteUser: (...a) => deleteUser(...a),
-    createUser: vi.fn(),
-    updateUser: (...a) => updateUser(...a),
-    setUserPassword: (...a) => setUserPassword(...a),
-  },
-}))
+const api = vi.hoisted(() => ({}))
+const auth = vi.hoisted(() => ({}))
+vi.mock('../api/client.js', () => ({ api }))
 vi.mock('../contexts/AuthContext.jsx', () => ({
-  useAuth: () => ({ role: 'admin', user: { email: 'me@ecofleet.io' } }),
+  useAuth: () => auth.now,
   ROLE_CFG: {
     admin: { lbl: 'Admin', badge: 'rb-admin' }, fm: { lbl: 'FM', badge: 'rb-fm' },
     maint: { lbl: 'Maint', badge: 'rb-maint' }, eu: { lbl: 'EU', badge: 'rb-eu' },
   },
 }))
 
+import { createQueryClient } from '../data/queryClient.js'
 import UsersPage from './UsersPage.jsx'
 
-describe('UsersPage delete', () => {
-  beforeEach(() => deleteUser.mockClear())
+const person = (email, role, fleet_id = null, units = [], more = {}) => ({
+  email, role, fleet_id, units, status: 'CONFIRMED',
+  fleet_name: { 'FLEET-001': 'North', 'FLEET-002': 'South' }[fleet_id] ?? null, ...more,
+})
+const PEOPLE = [
+  person('tech@example.com', 'maint', 'FLEET-001'),
+  person('me@example.com', 'admin'),
+  person('mgr@example.com', 'fm', 'FLEET-001', [], { status: 'invited' }),
+  person('driver@example.com', 'eu', 'FLEET-001', ['A1']),
+  person('new@example.com', 'eu'),
+  person('odd@example.com', 'superadmin'),
+]
+const FLEETS = [{ fleet_id: 'FLEET-001', name: 'North' }, { fleet_id: 'FLEET-002', name: 'South' }]
+const unit = (name, fleet_id) => ({ unit: name, demo: false, fleet_id, fleet_name: null })
+const UNITS = [unit('A1', 'FLEET-001'), unit('A2', 'FLEET-001'), unit('B1', 'FLEET-002'), unit('C1', null)]
 
-  it('deletes only after the in-app confirm dialog is confirmed (no native confirm)', async () => {
-    render(<UsersPage />)
+const fail = (message, status) => () => Promise.reject(Object.assign(new Error(message), { status }))
+const later = () => {
+  const d = {}
+  d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject })
+  return d
+}
+const usersAre = (users) => api.listUsers.mockResolvedValue({ count: users.length, users })
 
-    // Row delete button (aria-labelled); the current user has no delete button.
-    const rowDelete = await screen.findByRole('button', { name: 'Delete tech@ecofleet.io' })
-    fireEvent.click(rowDelete)
-
-    // Dialog appears (unique body text); nothing deleted yet.
-    expect(await screen.findByText(/removes their account/)).toBeTruthy()
-    expect(deleteUser).not.toHaveBeenCalled()
-
-    // Confirm fires the delete with the right email.
-    fireEvent.click(screen.getByRole('button', { name: 'Delete user' }))
-    await waitFor(() => expect(deleteUser).toHaveBeenCalledWith('tech@ecofleet.io'))
-  })
-
-  it('cancel closes the dialog without deleting', async () => {
-    render(<UsersPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete tech@ecofleet.io' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(screen.queryByText(/removes their account/)).toBeNull())
-    expect(deleteUser).not.toHaveBeenCalled()
+beforeEach(() => {
+  auth.now = { role: 'admin', user: { email: 'me@example.com' } }
+  Object.assign(api, {
+    listUsers: vi.fn(async () => ({ count: PEOPLE.length, users: PEOPLE })),
+    listFleets: vi.fn(async () => ({ fleets: FLEETS })),
+    listUnits: vi.fn(async () => ({ units: UNITS })),
+    createUser: vi.fn(async ({ email }) => ({ email })),
+    updateUser: vi.fn(async (email, body) => ({ email, fleet_id: null, units: [], ...body })),
+    setUserPassword: vi.fn(async () => ({})),
+    deleteUser: vi.fn(async () => ({})),
   })
 })
 
-describe('UsersPage table', () => {
-  beforeEach(() => updateUser.mockClear())
+async function open() {
+  render(<QueryClientProvider client={createQueryClient()}><UsersPage /></QueryClientProvider>)
+  await screen.findByText('mgr@example.com')
+}
+const button = (name) => screen.getByRole('button', { name })
+const click = (name) => fireEvent.click(button(name))
+// The role filter above the table is labelled "Role" too, but isn't a form control.
+const field = (label) => screen.getByLabelText(label, { selector: 'input, select' })
+const pick = (label, value) => fireEvent.change(field(label), { target: { value } })
+const unitList = () => screen.queryByRole('group', { name: 'Units this person can see' })
+const shownUnits = () => within(unitList()).getAllByRole('checkbox').map((c) => [c.value, c.checked])
+const row = (email) => within(screen.getByText(email).closest('tr'))
+const dialog = () => within(screen.getByRole('dialog'))
 
+async function openNew() {
+  await open()
+  click('Add user')
+  await screen.findByRole('option', { name: 'North' })
+}
+async function openEdit(email) {
+  await open()
+  click(`Edit access for ${email}`)
+  await waitFor(() => expect(screen.queryByText(/^Loading the/)).toBeNull(), { timeout: 3000 })
+}
+
+describe('table', () => {
   it('maps statuses and falls back to the raw role', async () => {
-    render(<UsersPage />)
-    await screen.findByText('mgr@fleet1.com')
+    await open()
     expect(screen.getAllByText('Active').length).toBeGreaterThan(0)
     expect(screen.getByText('Pending')).toBeTruthy()
     expect(screen.getByText('superadmin')).toBeTruthy()
   })
 
-  it('has no inline role select; Change role opens a dialog and confirms', async () => {
-    render(<UsersPage />)
-    await screen.findByText('mgr@fleet1.com')
-    expect(screen.queryByRole('combobox')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Change role for mgr@fleet1.com' }))
-    const sel = await screen.findByLabelText('New role')
-    expect(sel.value).toBe('fm')
-    fireEvent.change(sel, { target: { value: 'maint' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Change role' }))
-    await waitFor(() => expect(updateUser).toHaveBeenCalledWith('mgr@fleet1.com', { role: 'maint' }))
+  it('the Fleet column names the fleet, and warns when there is none', async () => {
+    usersAre([...PEOPLE, person('lost@example.com', 'fm', 'FLEET-009')])
+    await open()
+    expect(row('me@example.com').getByText('All fleets')).toBeTruthy()
+    expect(row('mgr@example.com').getByText('North')).toBeTruthy()
+    expect(row('new@example.com').getByText('No fleet').className).toContain('t-warn')
+    expect(row('lost@example.com').getByText('FLEET-009')).toBeTruthy()
   })
 
-  it("current user's row has no actions and shows (you)", async () => {
-    render(<UsersPage />)
-    await screen.findByText('mgr@fleet1.com')
-    expect(screen.getByText('(you)')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Delete me@ecofleet.io' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Change role for me@ecofleet.io' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Reset password for me@ecofleet.io' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Delete mgr@fleet1.com' })).toBeTruthy()
+  it("the signed-in person's row has no actions and shows (you)", async () => {
+    await open()
+    expect(row('me@example.com').getByText('(you)')).toBeTruthy()
+    expect(row('me@example.com').queryAllByRole('button')).toEqual([])
+    expect(row('mgr@example.com').getAllByRole('button')).toHaveLength(3)
   })
 
   it('search narrows rows and role chips filter by role', async () => {
-    render(<UsersPage />)
-    await screen.findByText('mgr@fleet1.com')
-    fireEvent.change(screen.getByLabelText('Filter by email'), { target: { value: 'tech' } })
-    expect(screen.queryByText('mgr@fleet1.com')).toBeNull()
-    expect(screen.getByText('tech@ecofleet.io')).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Filter by email'), { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: 'FM' }))
-    expect(screen.getByText('mgr@fleet1.com')).toBeTruthy()
-    expect(screen.queryByText('tech@ecofleet.io')).toBeNull()
+    await open()
+    pick('Filter by email', 'tech')
+    expect(screen.queryByText('mgr@example.com')).toBeNull()
+    expect(screen.getByText('tech@example.com')).toBeTruthy()
+    pick('Filter by email', '')
+    click('FM')
+    expect(screen.getByText('mgr@example.com')).toBeTruthy()
+    expect(screen.queryByText('tech@example.com')).toBeNull()
+  })
+
+  it('fm sees the list with no actions, and the fleets are not asked for', async () => {
+    auth.now = { role: 'fm', user: { email: 'mgr@example.com' } }
+    await open()
+    expect(screen.queryByRole('button', { name: /Add user|Edit access|Reset password|Delete/ })).toBeNull()
+    expect(screen.queryByText('Actions')).toBeNull()
+    expect(api.listFleets).not.toHaveBeenCalled()
+  })
+
+  it('a list that fails to load says so, not that there are no users', async () => {
+    api.listUsers.mockImplementation(fail('boom', 500))
+    render(<QueryClientProvider client={createQueryClient()}><UsersPage /></QueryClientProvider>)
+    expect(await screen.findByText("Couldn't load the users: boom", {}, { timeout: 3000 })).toBeTruthy()
+    expect(screen.queryByText('No users found.')).toBeNull()
   })
 })
 
-describe('UsersPage reset password', () => {
-  beforeEach(() => setUserPassword.mockClear())
+describe('new user', () => {
+  const fill = () => {
+    pick('Email', 'x@example.com')
+    pick('Initial password', 'Typed-Pass-2026')
+  }
 
+  it('asks for a fleet for every role except Admin', async () => {
+    await openNew()
+    for (const role of ['fm', 'maint', 'eu']) {
+      pick('Role', role)
+      expect(field('Fleet').required).toBe(true)
+      expect(screen.getByText('Choose a fleet.')).toBeTruthy()
+      expect(button('Create').disabled).toBe(true)
+    }
+    pick('Role', 'admin')
+    expect(screen.queryByLabelText('Fleet')).toBeNull()
+    expect(button('Create').disabled).toBe(false)
+  })
+
+  it("lists the chosen fleet's units, for an End User only", async () => {
+    await openNew()
+    expect(unitList()).toBeNull()
+    pick('Fleet', 'FLEET-001')
+    await waitFor(() => expect(shownUnits()).toEqual([['A1', false], ['A2', false]]))
+    pick('Role', 'fm')
+    expect(unitList()).toBeNull()
+    expect(field('Fleet').value).toBe('FLEET-001')
+  })
+
+  it('changing the fleet clears the chosen units', async () => {
+    await openNew()
+    pick('Fleet', 'FLEET-001')
+    await waitFor(() => expect(unitList()).toBeTruthy())
+    fireEvent.click(screen.getByLabelText('A1'))
+    expect(shownUnits()).toEqual([['A1', true], ['A2', false]])
+    pick('Fleet', 'FLEET-002')
+    expect(shownUnits()).toEqual([['B1', false]])
+    pick('Fleet', 'FLEET-001')
+    expect(shownUnits()).toEqual([['A1', false], ['A2', false]])
+  })
+
+  it.each([
+    ['eu', { role: 'eu', fleet_id: 'FLEET-001', units: ['A2'] }],
+    ['maint', { role: 'maint', fleet_id: 'FLEET-001' }],
+    ['admin', { role: 'admin' }],
+  ])('sends only what %s has', async (role, access) => {
+    await openNew()
+    fill()
+    pick('Fleet', 'FLEET-001')
+    await waitFor(() => expect(unitList()).toBeTruthy())
+    fireEvent.click(screen.getByLabelText('A2'))
+    pick('Role', role)
+    click('Create')
+    expect(await screen.findByText('User x@example.com created.')).toBeTruthy()
+    expect(api.createUser).toHaveBeenCalledWith({ email: 'x@example.com', password: 'Typed-Pass-2026', ...access })
+    expect(screen.queryByLabelText('Email')).toBeNull()
+    expect(api.listUsers).toHaveBeenCalledTimes(2)
+  })
+
+  it('someone created while the first list is still loading appears in it', async () => {
+    api.listUsers.mockReturnValueOnce(new Promise(() => {}))
+    render(<QueryClientProvider client={createQueryClient()}><UsersPage /></QueryClientProvider>)
+    click('Add user')
+    fill()
+    pick('Role', 'admin')
+    usersAre([...PEOPLE, person('x@example.com', 'admin')])
+    click('Create')
+    expect(await screen.findByText('x@example.com')).toBeTruthy()
+  })
+
+  it('a refusal shows in the form, which keeps what was typed', async () => {
+    api.createUser.mockImplementation(fail('User already exists', 409))
+    await openNew()
+    fill()
+    pick('Role', 'admin')
+    click('Create')
+    expect((await screen.findByRole('alert')).textContent).toContain('User already exists')
+    expect(field('Email').value).toBe('x@example.com')
+    expect(button('Create').disabled).toBe(false)
+  })
+
+  it('can not be changed, closed or sent twice while it is being sent', async () => {
+    const answer = later()
+    api.createUser.mockReturnValue(answer.promise)
+    await openNew()
+    fill()
+    pick('Role', 'admin')
+    click('Create')
+    await waitFor(() => expect(button('Cancel').disabled).toBe(true))
+    expect(button('Create').disabled).toBe(true)
+    expect(field('Email').disabled).toBe(true)
+    expect(field('Role').disabled).toBe(true)
+    await act(async () => answer.resolve({ email: 'x@example.com' }))
+    expect(await screen.findByText('User x@example.com created.')).toBeTruthy()
+  })
+
+  it('says a fleet has to be created first when there is none', async () => {
+    api.listFleets.mockResolvedValue({ fleets: [] })
+    await open()
+    click('Add user')
+    expect(await screen.findByText(/A fleet has to be created first, on Unit settings/)).toBeTruthy()
+    expect(button('Create').disabled).toBe(true)
+  })
+
+  it('a load that fails says so, holds back the roles that need it, and can be tried again', async () => {
+    api.listFleets.mockImplementation(fail('boom', 500))
+    await open()
+    click('Add user')
+    expect(screen.getByText('Loading the fleets…')).toBeTruthy()
+    expect(button('Create').disabled).toBe(true)
+    expect(await screen.findByText("Couldn't load the fleets: boom", {}, { timeout: 3000 })).toBeTruthy()
+    expect(button('Create').disabled).toBe(true)
+    pick('Role', 'admin')
+    expect(button('Create').disabled).toBe(false)
+    pick('Role', 'fm')
+    api.listFleets.mockResolvedValue({ fleets: FLEETS })
+    click('Try again')
+    expect(await screen.findByRole('option', { name: 'North' })).toBeTruthy()
+  })
+})
+
+describe('edit access', () => {
+  it('names the person and starts from their current access', async () => {
+    await openEdit('driver@example.com')
+    expect(screen.getByRole('dialog', { name: 'Edit access for driver@example.com' })).toBeTruthy()
+    expect(field('Role').value).toBe('eu')
+    expect(field('Fleet').value).toBe('FLEET-001')
+    expect(shownUnits()).toEqual([['A1', true], ['A2', false]])
+  })
+
+  it.each([
+    ['eu', { role: 'eu', fleet_id: 'FLEET-001', units: ['A1', 'A2'] }],
+    ['fm', { role: 'fm', fleet_id: 'FLEET-001' }],
+    ['maint', { role: 'maint', fleet_id: 'FLEET-001' }],
+    ['admin', { role: 'admin' }],
+  ])('saves %s with only the fields that role has', async (role, body) => {
+    await openEdit('driver@example.com')
+    fireEvent.click(screen.getByLabelText('A2'))
+    pick('Role', role)
+    click('Save access')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.updateUser.mock.calls).toEqual([['driver@example.com', body]])
+    expect(screen.getByText('Access for driver@example.com updated.')).toBeTruthy()
+  })
+
+  it('an End User may have no units, and the dialog says what that means', async () => {
+    await openEdit('driver@example.com')
+    expect(screen.queryByText(/will see no units/)).toBeNull()
+    fireEvent.click(screen.getByLabelText('A1'))
+    expect(screen.getByText(/will see no units/)).toBeTruthy()
+    click('Save access')
+    await waitFor(() => expect(api.updateUser)
+      .toHaveBeenCalledWith('driver@example.com', { role: 'eu', fleet_id: 'FLEET-001', units: [] }))
+  })
+
+  it('a role the dashboard does not know has to be replaced', async () => {
+    await openEdit('odd@example.com')
+    expect(field('Role').value).toBe('')
+    expect(screen.getByText('Choose a role.')).toBeTruthy()
+    expect(button('Save access').disabled).toBe(true)
+  })
+
+  it('a fleet that is not in the list is named, and another has to be chosen', async () => {
+    usersAre([...PEOPLE, person('lost@example.com', 'eu', 'FLEET-009', ['Z9'])])
+    await openEdit('lost@example.com')
+    expect(screen.getByText(/FLEET-009 is not in the list of fleets/)).toBeTruthy()
+    expect(field('Fleet').value).toBe('')
+    expect(button('Save access').disabled).toBe(true)
+    pick('Fleet', 'FLEET-002')
+    expect(screen.queryByText(/FLEET-009/, { selector: '[role=dialog] *' })).toBeNull()
+    click('Save access')
+    await waitFor(() => expect(api.updateUser)
+      .toHaveBeenCalledWith('lost@example.com', { role: 'eu', fleet_id: 'FLEET-002', units: [] }))
+  })
+
+  it('a unit that left the fleet is shown, and has to be unticked before saving', async () => {
+    usersAre([...PEOPLE, person('moved@example.com', 'eu', 'FLEET-001', ['A1', 'B1'])])
+    await openEdit('moved@example.com')
+    const gone = screen.getByLabelText('B1 (not in this fleet)')
+    expect(gone.checked).toBe(true)
+    expect(screen.getByText('Not in this fleet: B1. Untick to save.')).toBeTruthy()
+    expect(button('Save access').disabled).toBe(true)
+    fireEvent.click(gone)
+    click('Save access')
+    await waitFor(() => expect(api.updateUser)
+      .toHaveBeenCalledWith('moved@example.com', { role: 'eu', fleet_id: 'FLEET-001', units: ['A1'] }))
+  })
+
+  it('units that fail to load hold back an End User only', async () => {
+    api.listUnits.mockImplementation(fail('boom', 500))
+    await openEdit('driver@example.com')
+    expect(await screen.findByText("Couldn't load the units: boom", {}, { timeout: 3000 })).toBeTruthy()
+    expect(button('Save access').disabled).toBe(true)
+    pick('Role', 'fm')
+    expect(button('Save access').disabled).toBe(false)
+  })
+
+  it('after a 409 the dialog keeps the draft and the message, and the list is read again', async () => {
+    await openEdit('driver@example.com')
+    api.updateUser.mockImplementation(fail('This user just changed. Try again.', 409))
+    usersAre(PEOPLE.map((u) => (u.email === 'driver@example.com' ? { ...u, role: 'fm', units: [] } : u)))
+    fireEvent.click(screen.getByLabelText('A2'))
+    click('Save access')
+    expect((await screen.findByRole('alert')).textContent).toContain('This user just changed. Try again.')
+    expect(screen.getByText(/Cancel and open this again to see their current access/)).toBeTruthy()
+    await waitFor(() => expect(row('driver@example.com').getByText('FM')).toBeTruthy())
+    expect(shownUnits()).toEqual([['A1', true], ['A2', true]])
+    click('Cancel')
+    click('Edit access for driver@example.com')
+    expect(field('Role').value).toBe('fm')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('while one save runs, no other dialog opens and its fields are locked', async () => {
+    const answer = later()
+    api.updateUser.mockReturnValue(answer.promise)
+    await openEdit('driver@example.com')
+    click('Save access')
+    await waitFor(() => expect(button('Sending…')).toBeTruthy())
+    expect(field('Role').disabled).toBe(true)
+    expect(field('Fleet').disabled).toBe(true)
+    expect(unitList().disabled).toBe(true)
+    click('Edit access for mgr@example.com')
+    click('Reset password for mgr@example.com')
+    click('Delete mgr@example.com')
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    await act(async () => answer.reject(new Error('boom')))
+    expect(await screen.findByRole('dialog', { name: 'Edit access for driver@example.com' })).toBeTruthy()
+    expect(dialog().getByRole('alert').textContent).toContain('boom')
+  })
+
+  it('a list read before the save that ends after it does not undo it', async () => {
+    await openEdit('mgr@example.com')
+    const old = later()
+    api.listUsers.mockReturnValueOnce(old.promise).mockReturnValue(new Promise(() => {}))
+    click('Refresh')
+    pick('Role', 'maint')
+    pick('Fleet', 'FLEET-002')
+    click('Save access')
+    await waitFor(() => expect(row('mgr@example.com').getByText('South')).toBeTruthy())
+    await act(async () => old.resolve({ users: PEOPLE }))
+    expect(row('mgr@example.com').getByText('Maint')).toBeTruthy()
+    expect(row('mgr@example.com').getByText('South')).toBeTruthy()
+  })
+})
+
+describe('delete', () => {
+  it('deletes only after the dialog is confirmed', async () => {
+    await open()
+    click('Delete tech@example.com')
+    expect(screen.getByText(/Delete user tech@example.com\?/)).toBeTruthy()
+    expect(api.deleteUser).not.toHaveBeenCalled()
+    click('Delete user')
+    expect(await screen.findByText('User tech@example.com deleted.')).toBeTruthy()
+    expect(api.deleteUser).toHaveBeenCalledWith('tech@example.com')
+    expect(screen.queryByText('tech@example.com')).toBeNull()
+    expect(api.listUsers).toHaveBeenCalledTimes(1)
+  })
+
+  it('a list read that was running is made again', async () => {
+    await open()
+    api.listUsers.mockReturnValueOnce(new Promise(() => {}))
+    click('Refresh')
+    usersAre([...PEOPLE.slice(1), person('x@example.com', 'admin')])
+    click('Delete tech@example.com')
+    click('Delete user')
+    expect(await screen.findByText('x@example.com')).toBeTruthy()
+    expect(screen.queryByText('tech@example.com')).toBeNull()
+  })
+
+  it('cancel closes the dialog without deleting', async () => {
+    await open()
+    click('Delete tech@example.com')
+    click('Cancel')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.deleteUser).not.toHaveBeenCalled()
+  })
+
+  it('a failure stays in the dialog, and the person stays in the list', async () => {
+    api.deleteUser.mockImplementation(fail('boom', 500))
+    await open()
+    click('Delete tech@example.com')
+    click('Delete user')
+    expect((await screen.findByRole('alert')).textContent).toContain('boom')
+    expect(screen.getByText('tech@example.com')).toBeTruthy()
+  })
+})
+
+describe('reset password', () => {
   it('opens with a generated password that the admin can set as-is', async () => {
-    render(<UsersPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Reset password for tech@ecofleet.io' }))
-    const field = await screen.findByLabelText('New password')
-    expect(field.value).toHaveLength(16)
-    fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
-    await waitFor(() => expect(setUserPassword).toHaveBeenCalledWith('tech@ecofleet.io', field.value))
-    expect(await screen.findByText(/Password for tech@ecofleet.io updated/)).toBeTruthy()
+    await open()
+    click('Reset password for tech@example.com')
+    const { value } = field('New password')
+    expect(value).toHaveLength(16)
+    click('Set password')
+    expect(await screen.findByText(/Password for tech@example.com updated/)).toBeTruthy()
+    expect(api.setUserPassword).toHaveBeenCalledWith('tech@example.com', value)
   })
 
   it('Generate replaces the password; a typed one is used exactly', async () => {
-    render(<UsersPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Reset password for tech@ecofleet.io' }))
-    const field = await screen.findByLabelText('New password')
-    const first = field.value
-    fireEvent.click(screen.getByRole('button', { name: 'Generate' }))
-    expect(field.value).not.toBe(first)
-    fireEvent.change(field, { target: { value: 'Typed-Pass-2026' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
-    await waitFor(() => expect(setUserPassword).toHaveBeenCalledWith('tech@ecofleet.io', 'Typed-Pass-2026'))
+    await open()
+    click('Reset password for tech@example.com')
+    const first = field('New password').value
+    click('Generate')
+    expect(field('New password').value).not.toBe(first)
+    pick('New password', 'Typed-Pass-2026')
+    click('Set password')
+    await waitFor(() => expect(api.setUserPassword).toHaveBeenCalledWith('tech@example.com', 'Typed-Pass-2026'))
   })
 
   it('a password that breaks the rules says why and cannot be set', async () => {
-    render(<UsersPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Reset password for tech@ecofleet.io' }))
-    fireEvent.change(await screen.findByLabelText('New password'), { target: { value: 'short' } })
+    await open()
+    click('Reset password for tech@example.com')
+    pick('New password', 'short')
     expect(screen.getByText(/Needs 12\+ characters/)).toBeTruthy()
-    const set = screen.getByRole('button', { name: 'Set password' })
-    expect(set.disabled).toBe(true)
-    fireEvent.click(set)
-    expect(setUserPassword).not.toHaveBeenCalled()
+    expect(button('Set password').disabled).toBe(true)
   })
 
-  it('a server error shows on the page', async () => {
-    setUserPassword.mockRejectedValueOnce(new Error('User not found'))
-    render(<UsersPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Reset password for tech@ecofleet.io' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Set password' }))
-    expect(await screen.findByText('Error: User not found')).toBeTruthy()
+  it('a failure stays in the dialog with the same password, locked while sending', async () => {
+    const answer = later()
+    api.setUserPassword.mockReturnValue(answer.promise)
+    await open()
+    click('Reset password for tech@example.com')
+    const { value } = field('New password')
+    click('Set password')
+    await waitFor(() => expect(field('New password').disabled).toBe(true))
+    expect(button('Generate').disabled).toBe(true)
+    await act(async () => answer.reject(new Error('User not found')))
+    expect((await screen.findByRole('alert')).textContent).toContain('User not found')
+    expect(field('New password').value).toBe(value)
   })
 })

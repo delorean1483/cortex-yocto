@@ -188,3 +188,74 @@ export function useSetUnitFleet() {
     },
   })
 }
+
+// The people the signed-in person may see (admin and fm).
+export function useUsers() {
+  return useQuery({
+    queryKey: ['users'],
+    queryFn: () => api.listUsers(),
+    select: (d) => d.users || [],
+  })
+}
+
+// After a confirmed change: drops a read already on its way, which may not have
+// it, and puts it into the cached list if `change` is given.
+async function changeUsers(qc, change) {
+  await qc.cancelQueries({ queryKey: ['users'] })
+  if (change) qc.setQueryData(['users'], (d) => d && { ...d, users: change(d.users || []) })
+}
+
+// A refused change means something here is out of date, and one without an
+// answer may still have been made.
+function rereadAccess(qc) {
+  for (const key of ['users', 'fleets', 'units']) qc.invalidateQueries({ queryKey: [key] })
+}
+
+export function useCreateUser() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (user) => api.createUser(user),
+    onSuccess: () => {
+      changeUsers(qc).then(() => qc.invalidateQueries({ queryKey: ['users'] }))
+    },
+    onError: () => rereadAccess(qc),
+  })
+}
+
+// access: { role, fleet_id, units }, without the fields the role doesn't have.
+export function useUpdateUser() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ email, access }) => api.updateUser(email, access),
+    onSuccess: ({ role, fleet_id, units }, { email }) => {
+      const fleet = qc.getQueryData(['fleets'])?.fleets?.find((f) => f.fleet_id === fleet_id)
+      const access = { role, fleet_id, fleet_name: fleet?.name ?? null, units }
+      changeUsers(qc, (users) => users.map((u) => (u.email === email ? { ...u, ...access } : u)))
+        .then(() => qc.invalidateQueries({ queryKey: ['users'] }))
+    },
+    onError: () => rereadAccess(qc),
+  })
+}
+
+export function useSetUserPassword() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ email, password }) => api.setUserPassword(email, password),
+    onError: () => rereadAccess(qc),
+  })
+}
+
+// Cognito may still list a deleted account for a moment, so the list is re-read
+// only in place of a read this one dropped.
+export function useDeleteUser() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (email) => api.deleteUser(email),
+    onSuccess: (_r, email) => {
+      const reading = qc.isFetching({ queryKey: ['users'] }) > 0
+      changeUsers(qc, (users) => users.filter((u) => u.email !== email))
+        .then(() => { if (reading) qc.invalidateQueries({ queryKey: ['users'] }) })
+    },
+    onError: () => rereadAccess(qc),
+  })
+}

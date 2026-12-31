@@ -10,8 +10,8 @@ export default function ConfirmDialog({ open, title, body, confirmLabel = 'Confi
       display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50,
     }}>
       <div onClick={(e) => e.stopPropagation()} className="card" role="dialog" aria-modal="true"
-        aria-labelledby="confirm-title" style={{ maxWidth: 420, width: '90%', padding: '20px 22px' }}>
-        <div id="confirm-title" style={{ fontWeight: 600, fontSize: 17, marginBottom: 8 }}>{title}</div>
+        aria-labelledby="confirm-title" style={{ maxWidth: 420, width: '90%', maxHeight: '90vh', overflowY: 'auto', padding: '20px 22px' }}>
+        <div id="confirm-title" style={{ fontWeight: 600, fontSize: 17, marginBottom: 8, overflowWrap: 'anywhere' }}>{title}</div>
         <div style={{ fontSize: 15, color: 'var(--color-text-secondary)', marginBottom: 20, lineHeight: 1.5 }}>{body}</div>
         {error && !pending && (
           <div role="alert" className="msg-err" style={{ marginBottom: 14, lineHeight: 1.5 }}>Couldn't send: {error}</div>
