@@ -20,17 +20,24 @@ script pushes updated code.
 **a. Apply the env-var change** (adds `DEMO_UNITS=on` to the api Lambda):
 
 ```bash
-cd cloud/terraform
-terraform plan      # review: only the api Lambda env should change
-terraform apply
+cd cloud/terraform &&
+terraform plan -out=tfplan
+```
+
+Read the plan: only the api Lambda env should change. Then:
+
+```bash
+terraform apply tfplan &&
+cd ../..
 ```
 
 **b. Push the reconciled code:**
 
 ```bash
-AWS_PROFILE=ecofleet ./scripts/deploy-lambda.sh        # all three
-# or one at a time: ./scripts/deploy-lambda.sh ingest|api|fault
+AWS_PROFILE=ecofleet ./scripts/deploy-lambda.sh
 ```
+
+That deploys all three. For one, add its name: `ingest`, `api` or `fault`.
 
 The script installs prod deps, zips (excluding `*.test.js`), and calls
 `update-function-code` **once** with `wait function-updated` on both sides —
@@ -62,8 +69,9 @@ override with `VITE_API_URL` if needed):
 
 ```bash
 cd cloud/frontend
-# optional: vercel env add VITE_API_URL production   # if the API URL differs
 ```
+
+Only if the API URL differs: `vercel env add VITE_API_URL production`.
 
 **b. Deploy:**
 
@@ -273,7 +281,7 @@ done
 
 **d. Deploy the older code.** Just before deploying, rebuild the disable list
 with the first block in **a** and check it again. If it has a name that wasn't
-there before, run the disable block again and wait another hour.
+there before, run the disable block again, wait another hour and repeat step c.
 
 The commit to deploy is the one that was live before this rollout, normally
 `main` just before this change was merged. Put it in the first line:
@@ -285,12 +293,23 @@ git worktree add --detach ../rollback "$OLD_COMMIT" &&
 git worktree remove --force ../rollback
 ```
 
-The dashboard goes back to its previous Vercel deployment as well: in the Vercel
-project, use **Instant Rollback**.
+If the deploy stops partway, run `../rollback/scripts/deploy-lambda.sh` again
+until all three are done, then remove the worktree with the last line.
 
-**After rolling forward again** (Steps 3 and 4), re-enable the accounts. Take
-out of the list any account that was disabled before the rollback. People turn
-their email alerts back on themselves.
+The dashboard goes back as well: in the Vercel project, use **Instant Rollback**
+and pick the deployment that was live before this rollout.
+
+**To roll forward again**, repeat Steps 3 and 4. After an Instant Rollback,
+Vercel stops putting new deployments live by itself, so promote the new one with
+the URL that `vercel --prod` printed:
+
+```bash
+vercel promote <deployment-url>
+```
+
+Check that the live site serves the new dashboard. Only then re-enable the
+accounts. Take out of the list any account that was disabled before the
+rollback. People turn their email alerts back on themselves.
 
 ```bash
 while read -r email; do
