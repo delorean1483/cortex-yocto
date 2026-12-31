@@ -18,6 +18,7 @@ const BUCKET     = process.env.INFLUX_BUCKET || 'telemetry';
 
 const BATTERY_ALERTS_TABLE = process.env.BATTERY_ALERTS_TABLE || 'ecofleet-prod-battery-alerts';
 const USERS_TABLE          = process.env.USERS_TABLE          || 'ecofleet-prod-users';
+const UNITS_TABLE          = process.env.UNITS_TABLE          || 'ecofleet-prod-units';
 const ALERT_FROM           = process.env.ALERT_FROM           || '';
 const DASHBOARD_URL        = process.env.DASHBOARD_URL        || 'https://frontend-murex-xi-74.vercel.app';
 
@@ -59,7 +60,8 @@ async function scanUsers() {
   do {
     const page = await ddb.send(new ScanCommand({
       TableName: USERS_TABLE, ExclusiveStartKey,
-      ProjectionExpression: '#e, #a', ExpressionAttributeNames: { '#e': 'email', '#a': 'email_alerts' },
+      ProjectionExpression: '#e, #a, #r, #f, #u',
+      ExpressionAttributeNames: { '#e': 'email', '#a': 'email_alerts', '#r': 'role', '#f': 'fleet_id', '#u': 'units' },
     }));
     items.push(...(page.Items || []));
     ExclusiveStartKey = page.LastEvaluatedKey;
@@ -67,8 +69,14 @@ async function scanUsers() {
   return items;
 }
 
+async function unitFleet(unit) {
+  const { Item } = await ddb.send(new GetCommand({ TableName: UNITS_TABLE, Key: { unit }, ConsistentRead: true }));
+  return Item?.fleet_id ?? null;
+}
+
 const mailIo = {
   scanUsers,
+  unitFleet,
   sendEmail: (m) => ses.send(new SendEmailCommand(sesEmailInput(m))),
   publish: ({ subject, text }) => sns.send(new PublishCommand({
     TopicArn: process.env.SNS_TOPIC_ARN, Subject: subject, Message: text,

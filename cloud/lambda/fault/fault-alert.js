@@ -105,7 +105,7 @@ function faultEmail(kind, ev, prev, dashboardUrl) {
 }
 
 // io = { lastFault(unit, tsMs) -> { code, tsMs } | null,
-//        writeFault(unit, tsMs, fields), sendAlert({ subject, text }) }
+//        writeFault(unit, tsMs, fields), sendAlert({ unit, subject, text }) }
 // The lookup runs before the write, so it never sees this event's own record.
 // Lookup and write failures throw (the Lambda fails and is retried, before any
 // email went out); an email failure is logged and returned.
@@ -123,7 +123,7 @@ async function handleFault(msg, io, dashboardUrl, nowMs) {
     + `prev=${prev ? prev.code : 'none'} email=${kind || 'no'}`);
   if (!kind) return { email: null };
   try {
-    await io.sendAlert(faultEmail(kind, ev, prev, dashboardUrl));
+    await io.sendAlert({ unit: ev.unit, ...faultEmail(kind, ev, prev, dashboardUrl) });
     return { email: kind };
   } catch (err) {
     console.error(`${ALERT_FAILED}: fault email for ${ev.unit}: ${err.message}`);  // record already written
