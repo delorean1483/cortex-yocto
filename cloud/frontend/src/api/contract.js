@@ -273,6 +273,22 @@ export function unitView(tele, now = Date.now()) {
   return { tone: 'ok', status: running ? 'Running' : 'Standby', headline, seen, stale: false, attention: false }
 }
 
+// Whether a unit's /latest query has failed without ever having had an answer.
+// While it is tried again it still counts as failed. An answer without
+// telemetry is null, not undefined.
+export function latestFailed({ data, isError, errorUpdateCount }) {
+  return data === undefined && (isError || errorUpdateCount > 0)
+}
+
+// unitView for a row in a list of units. Without an answer nothing is known
+// about the unit, which isn't the same as Offline: undefined while loading, or
+// its own view once that has `failed` (latestFailed).
+export function unitRowView(tele, failed, now) {
+  if (tele !== undefined) return unitView(tele, now)
+  if (!failed) return undefined
+  return { tone: 'none', status: "Couldn't load", headline: 'Its status is unknown', seen: '—', stale: true, attention: false }
+}
+
 // The unit is still reporting but its APU controller is not answering Modbus.
 // The agent sends no telemetry then, only a shadow heartbeat with apu_link
 // "down", which /latest returns as `link` (older agents send none and read
@@ -293,14 +309,14 @@ export function latestWithLink(d) {
   return { ...(d.latest || {}), link: d.link }
 }
 
-const TONE_RANK = { err: 0, warn: 1, off: 2, ok: 3 }
+const TONE_RANK = { err: 0, warn: 1, off: 2, none: 3, ok: 4 }
 
 // Array.sort comparator over { view } rows: faults first, then warnings,
-// offline, healthy; rows without a view yet go last. Array.sort is stable, so
+// offline, couldn't load, healthy; rows without a view yet go last. Array.sort is stable, so
 // the fleet's own order holds within a tone.
 export function byAttention(a, b) {
-  const ra = a.view ? TONE_RANK[a.view.tone] ?? 4 : 5
-  const rb = b.view ? TONE_RANK[b.view.tone] ?? 4 : 5
+  const ra = a.view ? TONE_RANK[a.view.tone] ?? 5 : 6
+  const rb = b.view ? TONE_RANK[b.view.tone] ?? 5 : 6
   return ra - rb
 }
 
@@ -437,7 +453,7 @@ export function faultStateView(f, info) {
 }
 
 // Dashboard rows are { u, tele, view? }. Counts by view.tone; rows whose
-// telemetry hasn't loaded (no view) are not counted.
+// telemetry hasn't loaded (no view) or couldn't be (tone none) are not counted.
 export function toneCounts(rows) {
   const out = { err: 0, warn: 0, off: 0, ok: 0 }
   for (const r of rows) {

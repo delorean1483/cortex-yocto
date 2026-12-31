@@ -214,6 +214,8 @@ button { font-family: inherit; }
 .t-warn { color: var(--warn); background: var(--warn-soft); }
 .t-ok   { color: var(--ok);   background: var(--ok-soft); }
 .t-off  { color: var(--off);  background: var(--off-soft); }
+/* status not known: loading, or it couldn't be loaded */
+.t-none { color: var(--color-text-secondary); background: transparent; box-shadow: inset 0 0 0 1px var(--color-border-secondary); }
 
 .panel { border: 1px solid var(--color-border-secondary); border-radius: 12px; background: var(--color-background-primary); overflow: hidden; }
 .panel { flex-shrink: 0; }
@@ -366,6 +368,7 @@ details.ref[open] > summary .chev { transform: rotate(90deg); }
 .map-pin.t-warn { background: #9A4E00; }
 .map-pin.t-ok { background: #2E7D32; }
 .map-pin.t-off { background: #5F6A74; }
+.map-pin.t-none { background: #fff; color: #5F6A74; border: 2px dashed #5F6A74; }
 .map-pin.placing { background: var(--accent-fill); outline: 3px solid rgba(11,127,174,.35); }
 .map-pop { display: flex; flex-direction: column; gap: 6px; min-width: 180px; font-family: 'IBM Plex Sans', sans-serif; }
 .map-pop-unit { font-size: 15px; font-weight: 600; }

@@ -8,7 +8,7 @@ const US_CENTER = [39.5, -98.35]
 const US_ZOOM = 4
 
 // A glyph as well as a color, so status isn't conveyed by color alone.
-const TONE_GLYPH = { err: '!', warn: '!', ok: '✓', off: '–' }
+const TONE_GLYPH = { err: '!', warn: '!', ok: '✓', off: '–', none: '?' }
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 

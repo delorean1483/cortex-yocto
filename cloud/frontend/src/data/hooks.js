@@ -1,6 +1,6 @@
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client.js'
-import { chronological, latestWithLink, isUnitNotFound, sameAccess } from '../api/contract.js'
+import { chronological, latestFailed, latestWithLink, isUnitNotFound, sameAccess } from '../api/contract.js'
 
 // A polling option for one unit's data: off once the API says the person can't
 // see the unit. Opening a page that shows the unit asks again.
@@ -132,7 +132,7 @@ export function useClearLocation() {
 }
 
 // Latest telemetry for many units in one hook (shares the ['latest', unit]
-// cache and poll rate with useUnitLatest).
+// cache and poll rate with useUnitLatest). `failed`: see latestFailed.
 export function useFleetLatest(units) {
   const results = useQueries({
     queries: (units || []).map((unit) => ({
@@ -145,11 +145,13 @@ export function useFleetLatest(units) {
   })
   const byUnit = {}
   const pending = {}
+  const failed = {}
   ;(units || []).forEach((unit, i) => {
     byUnit[unit] = results[i]?.data
     pending[unit] = !!results[i]?.isLoading
+    failed[unit] = !!results[i] && latestFailed(results[i])
   })
-  return { byUnit, pending }
+  return { byUnit, pending, failed }
 }
 
 // Writes device-shadow config (reporting interval, reboot) for one unit.

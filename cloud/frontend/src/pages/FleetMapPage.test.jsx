@@ -21,7 +21,7 @@ vi.mock('../data/hooks.js', () => ({
       'TRUCK-001': { ts: Date.now(), error_n: 0, error: 'none', batt_v: 12.6, oil_ok: true, mode: 'off', control_status: 'off', engine_status: 'off', rpm: 0 },
       'APU-DEMO-01': { ts: Date.now(), error_n: 1, error: 'Low oil pressure', batt_v: 13, oil_ok: false, mode: 'off', control_status: 'off', engine_status: 'off', rpm: 0 },
     },
-    pending: {},
+    failed: {},
   }),
   useSetLocation: () => ({ mutate: state.setMutate, isPending: false }),
   useClearLocation: () => ({ mutate: state.clearMutate, isPending: false }),
@@ -167,12 +167,12 @@ describe('FleetMapPage', () => {
     expect(state.clearMutate.mock.calls[0][0]).toBe('OLD-UNIT-9')
   })
 
-  it('read-only roles see unlisted locations but cannot remove them', () => {
-    state.role = 'eu'
+  it.each(['fm', 'maint', 'eu'])('%s does not see unlisted locations', (role) => {
+    state.role = role
     state.locations = [{ unit: 'OLD-UNIT-9', lat: 30, lon: -90, label: null, source: 'assigned' }]
     renderPage()
-    const sec = screen.getByRole('region', { name: 'Not in the unit list' })
-    expect(within(sec).queryByRole('button', { name: /Remove location/ })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Not in the unit list' })).toBeNull()
+    expect(screen.queryByText('OLD-UNIT-9')).toBeNull()
   })
 
   it('clicking the map fills the coordinates', () => {

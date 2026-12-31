@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
 import { render, screen, act, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom'
-import { QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider, onlineManager } from '@tanstack/react-query'
 
 // Every page that lists units, against the real hooks and a fake API: what each
 // shows when the list is empty, loading, failed, or without the selected unit.
@@ -14,7 +14,7 @@ vi.mock('../contexts/AuthContext.jsx', async () => {
   return { Ctx, useAuth: () => useContext(Ctx) }
 })
 vi.mock('../components/map/FleetMap.jsx', () => ({
-  default: ({ pins }) => <div data-testid="map">{pins.map((p) => <span key={p.unit}>{`${p.unit} ${p.status}`}</span>)}</div>,
+  default: ({ pins }) => <div data-testid="map">{pins.map((p) => <span key={p.unit}>{`${p.unit} ${p.status} ${p.tone}`}</span>)}</div>,
 }))
 
 import { Ctx } from '../contexts/AuthContext.jsx'
@@ -91,13 +91,13 @@ beforeEach(() => {
     setConfig: vi.fn(async () => ({})),
     sendCommand: vi.fn(async () => ({})),
   })
-  return () => vi.useRealTimers()
+  return () => { onlineManager.setOnline(true); vi.useRealTimers() }
 })
 
 // What each page says about units A and B (B selected) with no data at all.
 const NEVER_REPORTED = {
   Dashboard: ['No recent data', 'Offline', 'Northbound Freight'],
-  'Fleet map': ['A Offline', /^B has no location/],
+  'Fleet map': ['A Offline off', /^B has no location/],
   Alerts: ['None across all units'],
   Maintenance: ['No maintenance logged for B yet', 'B · from latest telemetry'],
   'APU history': ['No fault events recorded for B in this time range.'],
@@ -233,7 +233,7 @@ describe('a unit that never reported', () => {
   })
   it('is Offline on the map', async () => {
     await open(FleetMapPage)
-    expect(screen.getByText('A Offline')).toBeTruthy()
+    expect(screen.getByText('A Offline off')).toBeTruthy()
     expect(within(screen.getByRole('region', { name: 'On the map' })).getByText('Offline')).toBeTruthy()
   })
   it.each(['overview', 'telemetry', 'heater', 'diag', 'remote', 'firmware', 'history'])(
@@ -244,6 +244,104 @@ describe('a unit that never reported', () => {
       expect(head.textContent).toContain('Northbound Freight')
       expect(screen.getByRole('tab', { selected: true })).toBeTruthy()
     })
+})
+
+describe('a unit whose telemetry request fails', () => {
+  const live = { ts: Date.now(), batt_v: 12.6, error_n: 0, mode: 'off' }
+  const answers = (unit) => Promise.resolve({ unit, latest: { ...live, ts: Date.now() }, link: null })
+  const aFails = (unit) => (unit === 'A' ? refuse(503, 'Service Unavailable') : answers(unit))
+  const card = () => within(screen.getByRole('link', { name: 'Open A' }))
+  const tile = (name, n) => expect(screen.getByRole('button', { name: new RegExp(`^${name}\\s*${n}$`) })).toBeTruthy()
+  const COULD_NOT = "Couldn't load"
+
+  const notLoaded = () => {
+    expect(card().getByText(COULD_NOT)).toBeTruthy()
+    expect(screen.queryByText('No recent data')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Needs attention' })).toBeNull()
+    expect(within(screen.getByRole('region', { name: 'Running normally' })).queryByText('A')).toBeNull()
+    tile('Offline', 0); tile('Healthy', 1)
+  }
+
+  it('Dashboard: says so, does not count it as offline, and shows it once it answers', async () => {
+    h.api.getLatest.mockImplementation(aFails)
+    await open(DashboardPage)
+    expect(screen.queryByRole('link', { name: 'Open A' })).toBeNull()   // still trying
+    await settle(2000)
+    notLoaded()
+    // The next poll is on its way: nothing flickers.
+    h.api.getLatest.mockImplementation((unit) => (unit === 'A' ? new Promise(() => {}) : answers(unit)))
+    await settle(16000)
+    notLoaded()
+  })
+
+  it('Dashboard: is shown once it answers', async () => {
+    h.api.getLatest.mockImplementation(aFails)
+    await open(DashboardPage)
+    await settle(2000)
+    h.api.getLatest.mockImplementation(answers)
+    await settle(16000)
+    expect(screen.queryByText(COULD_NOT)).toBeNull()
+    tile('Healthy', 2)
+  })
+
+  it('Dashboard table: says so', async () => {
+    h.api.getLatest.mockImplementation(aFails)
+    await open(DashboardPage)
+    await settle(2000)
+    fireEvent.click(screen.getByRole('button', { name: 'Table' }))
+    const cells = within(screen.getByRole('link', { name: 'A' }).closest('tr'))
+    expect(cells.getByText(COULD_NOT)).toBeTruthy()
+    expect(cells.queryByText(/Offline|No recent data|Loading/)).toBeNull()
+  })
+
+  it('Fleet map: says so on the pin and in the list', async () => {
+    h.api.getLatest.mockImplementation(aFails)
+    await open(FleetMapPage)
+    expect(screen.getByText('A Loading none')).toBeTruthy()
+    await settle(2000)
+    expect(screen.getByText(`A ${COULD_NOT} none`)).toBeTruthy()
+    const placed = within(screen.getByRole('region', { name: 'On the map' }))
+    expect(placed.getByText(COULD_NOT)).toBeTruthy()
+    expect(placed.queryByText('Offline')).toBeNull()
+  })
+
+  it('older data stays, and goes stale by its own rules', async () => {
+    h.api.getLatest.mockImplementation(answers)
+    await open(DashboardPage)
+    h.api.getLatest.mockImplementation(aFails)
+    await settle(30000)
+    tile('Healthy', 2)
+    await settle(45000)
+    expect(card().getByText('Not reporting · last known values')).toBeTruthy()
+    expect(card().getByText('12.6')).toBeTruthy()
+    tile('Offline', 1)
+  })
+
+  // The network goes while the page's own lists are read.
+  it.each([['Dashboard', 'listUnits'], ['Fleet map', 'getLocations']])('%s: a request that waits for the network is not offline', async (name, last) => {
+    const answer = h.api[last].getMockImplementation()
+    h.api[last].mockImplementation(() => { onlineManager.setOnline(false); return answer() })
+    await open(LISTS[name])
+    if (name === 'Fleet map') expect(screen.getByText('A Loading none')).toBeTruthy()
+    expect(h.api.getLatest).not.toHaveBeenCalled()
+    expect(screen.queryByText(/No recent data|A Offline/)).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Open A' })).toBeNull()
+  })
+})
+
+describe('the History tab', () => {
+  it('a failed load shows the error, not that there were no faults', async () => {
+    h.api.getFaults.mockImplementation(() => refuse(500, 'faults broke'))
+    await open(UnitDetailPage, '/units/A?tab=history')
+    expect(screen.queryByText(/reported no faults/)).toBeNull()
+    await settle(2000)
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't load the fault history: faults broke")
+    expect(screen.queryByText(/reported no faults/)).toBeNull()
+    h.api.getFaults.mockResolvedValue({ faults: [] })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await settle()
+    expect(screen.getByText(/reported no faults/)).toBeTruthy()
+  })
 })
 
 describe('UnitDetailPage: a unit the person cannot see', () => {

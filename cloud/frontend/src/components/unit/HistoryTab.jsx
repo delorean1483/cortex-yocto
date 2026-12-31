@@ -1,3 +1,4 @@
+import { ReadFailed } from '../AccessFields.jsx'
 import { useFaults } from '../../data/hooks.js'
 
 function statePill(state) {
@@ -7,12 +8,14 @@ function statePill(state) {
 }
 
 export default function HistoryTab({ unit }) {
-  const { data: faults, isLoading } = useFaults(unit)
+  const query = useFaults(unit)
+  const faults = query.data
 
-  if (isLoading) {
+  if (!faults) {
+    if (query.error) return <ReadFailed what="load the fault history" query={query} />
     return <>{[1, 2, 3].map((i) => <div key={i} className="skeleton" style={{ height: 34, marginBottom: 5 }} />)}</>
   }
-  if (!faults || faults.length === 0) {
+  if (faults.length === 0) {
     return <div className="notice">No fault events in the last 7 days — the unit has reported no faults. (This log shows faults only; live readings are on the Telemetry tab.)</div>
   }
 

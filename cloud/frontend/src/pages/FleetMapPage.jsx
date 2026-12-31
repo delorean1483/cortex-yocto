@@ -4,8 +4,9 @@ import { IconInfoCircle, IconMapPin, IconMapPinOff } from '@tabler/icons-react'
 import {
   useUnits, useLocations, useSetLocation, useClearLocation, useFleetLatest,
 } from '../data/hooks.js'
-import { unitView } from '../api/contract.js'
+import { unitRowView } from '../api/contract.js'
 import { validateLatLon, orderMapRows, orphanLocations, LABEL_MAX } from '../api/locations.js'
+import { useAuth } from '../contexts/AuthContext.jsx'
 import { useCan } from '../components/RoleGate.jsx'
 import NoUnits from '../components/NoUnits.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
@@ -45,13 +46,14 @@ function UnitRow({ r, canEdit, onShow, onEdit, onRemove }) {
 
 export default function FleetMapPage() {
   const navigate = useNavigate()
+  const { role } = useAuth()
   const { data: units, error: unitsError } = useUnits()
   const { data: locations, error: locError, refetch } = useLocations()
   const setLoc = useSetLocation()
   const clearLoc = useClearLocation()
   const { allowed: canEdit, reason: editReason } = useCan('location')
   const list = units || []
-  const { byUnit, pending } = useFleetLatest(list.map((u) => u.unit))
+  const { byUnit, failed } = useFleetLatest(list.map((u) => u.unit))
 
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t) }, [])
@@ -73,16 +75,18 @@ export default function FleetMapPage() {
   const rows = list.map((u) => ({
     u,
     tele: byUnit[u.unit],
-    view: pending[u.unit] ? undefined : unitView(byUnit[u.unit], now),
+    view: unitRowView(byUnit[u.unit], failed[u.unit], now),
     location: locByUnit[u.unit],
   }))
   const { placed, unplaced } = orderMapRows(rows)
-  const orphans = units ? orphanLocations(locations, list.map((u) => u.unit)) : []
+  // Admins only: they see every unit. For anyone else a unit that isn't listed is
+  // one they may no longer see.
+  const orphans = units && role === 'admin' ? orphanLocations(locations, list.map((u) => u.unit)) : []
   const pins = placed.map((r) => ({
     unit: r.u.unit,
     lat: r.location.lat,
     lon: r.location.lon,
-    tone: r.view?.tone || 'off',
+    tone: r.view?.tone || 'none',
     status: r.view?.status || 'Loading',
     headline: r.view?.headline || '',
     label: r.location.label,

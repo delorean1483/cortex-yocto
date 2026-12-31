@@ -7,7 +7,7 @@ import StatusBadge from '../components/StatusBadge.jsx'
 import NoUnits from '../components/NoUnits.jsx'
 import SearchInput from '../components/SearchInput.jsx'
 import { useUnits, useUnitLatest } from '../data/hooks.js'
-import { unitView, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText, fleetLabel } from '../api/contract.js'
+import { unitRowView, latestFailed, byAttention, fmt, apuVersionLabel, toneCounts, filterRows, ageText, fleetLabel } from '../api/contract.js'
 
 const TONE_ICON = { err: IconAlertTriangle, warn: IconAlertCircle, ok: IconCircleCheck, off: IconWifiOff }
 const TONE_TEXT = { err: 'var(--err)', warn: 'var(--warn)' }
@@ -19,8 +19,10 @@ function unitHref(unit) {
 // Fetches one unit's latest telemetry and hands it up, so the page can sort
 // cards and build the attention list across the whole fleet.
 function UnitProbe({ unit, onData }) {
-  const { data, isLoading } = useUnitLatest(unit)
-  useEffect(() => { onData(unit, data, isLoading) }, [unit, data, isLoading, onData])
+  const query = useUnitLatest(unit)
+  const { data } = query
+  const failed = latestFailed(query)
+  useEffect(() => { onData(unit, data, failed) }, [unit, data, failed, onData])
   return null
 }
 
@@ -184,7 +186,7 @@ function UnitTable({ rows, now }) {
 
 export default function DashboardPage() {
   const { data: units, isLoading, error } = useUnits()
-  const [latest, setLatest] = useState({}) // unit -> { tele, pending }
+  const [latest, setLatest] = useState({}) // unit -> { tele, failed }
   const [tone, setTone] = useState(null)
   const [q, setQ] = useState('')
   const [view, setView] = useState(loadView)
@@ -197,27 +199,27 @@ export default function DashboardPage() {
     return () => clearInterval(t)
   }, [])
 
-  const onData = useCallback((unit, tele, pending) => {
-    setLatest((s) => (s[unit] && s[unit].tele === tele && s[unit].pending === pending
-      ? s : { ...s, [unit]: { tele, pending } }))
+  const onData = useCallback((unit, tele, failed) => {
+    setLatest((s) => (s[unit] && s[unit].tele === tele && s[unit].failed === failed
+      ? s : { ...s, [unit]: { tele, failed } }))
   }, [])
 
   if (error) return <div className="notice" style={{ color: 'var(--err)' }}>⚠ {error.message}</div>
 
   const list = units || []
-  // Unit telemetry resolves card by card; hold summary claims until all have.
-  const settled = !isLoading && list.every((u) => latest[u.unit] && !latest[u.unit].pending)
   const rows = list
     .map((u) => {
       const entry = latest[u.unit]
-      const view = entry && !entry.pending ? unitView(entry.tele, now) : undefined
-      return { u, tele: entry?.tele, view }
+      return { u, tele: entry?.tele, view: unitRowView(entry?.tele, entry?.failed, now) }
     })
     .sort(byAttention)
+  // Unit telemetry resolves card by card; hold summary claims until all have.
+  const settled = !isLoading && rows.every((r) => r.view)
   const counts = toneCounts(rows)
   const shown = filterRows(rows, { tone, q })
   const needs = shown.filter((r) => r.view?.attention)
-  const normal = shown.filter((r) => r.view && !r.view.attention)
+  const unknown = shown.filter((r) => r.view?.tone === 'none')
+  const normal = shown.filter((r) => r.view?.tone === 'ok')
   const pending = shown.filter((r) => !r.view)
   const clearFilter = () => { setTone(null); setQ('') }
 
@@ -258,6 +260,7 @@ export default function DashboardPage() {
 
       {view === 'table' && shown.length > 0 && <UnitTable rows={shown} now={now} />}
       {view === 'cards' && needs.length > 0 && <Section id="attn-h" title="Needs attention" rows={needs} />}
+      {view === 'cards' && unknown.length > 0 && <Section id="none-h" title="Couldn't load" rows={unknown} />}
       {view === 'cards' && normal.length > 0 && <Section id="ok-h" title="Running normally" rows={normal} />}
       {view === 'cards' && pending.length > 0 && (
         <div className="ugrid">

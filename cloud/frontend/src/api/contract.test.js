@@ -4,7 +4,7 @@ import { unitStatus, statusDotClass, isStale, heaterStateLabel, fmt,
          heaterFlags, diagOutputs, connLabel, otaStatusView,
          chronological, ageText, modeLabel, unitView, byAttention, apuSilent, latestWithLink,
          activeFaults, faultInfo, reportView, userStatusView, assignableRoles, rangeLabel, shortWhen, faultStateView, toneCounts, filterRows, fleetFaultRows, severityCounts, reportRangeText,
-         fleetLabel, noUnitsText } from './contract.js'
+         fleetLabel, noUnitsText, latestFailed, unitRowView } from './contract.js'
 
 describe('otaStatusView', () => {
   it('hidden when idle/empty/null', () => {
@@ -314,7 +314,30 @@ describe('latestWithLink', () => {
   })
 })
 
+describe('unitRowView', () => {
+  const now = Date.now()
+  it('without an answer there is no view, and after a failure one that is not Offline', () => {
+    expect(unitRowView(undefined, false, now)).toBeUndefined()
+    expect(unitRowView(undefined, true, now)).toMatchObject({ tone: 'none', status: "Couldn't load", attention: false })
+  })
+  it('an answer keeps its own view, failed poll or not', () => {
+    for (const tele of [null, { ts: now, error_n: 0 }, { ts: now - 3600000, error_n: 0 }]) {
+      expect(unitRowView(tele, true, now)).toEqual(unitView(tele, now))
+    }
+  })
+  it('a query has failed until it has data, also while it is tried again', () => {
+    expect(latestFailed({ data: undefined, isError: false, errorUpdateCount: 0 })).toBe(false)
+    expect(latestFailed({ data: undefined, isError: true, errorUpdateCount: 1 })).toBe(true)
+    expect(latestFailed({ data: undefined, isError: false, errorUpdateCount: 1 })).toBe(true)
+    expect(latestFailed({ data: null, isError: true, errorUpdateCount: 2 })).toBe(false)
+  })
+})
+
 describe('byAttention', () => {
+  it('puts a unit that could not be loaded after offline and before healthy', () => {
+    const tones = ['ok', 'none', 'off', 'err'].map((tone) => ({ view: { tone } }))
+    expect(tones.sort(byAttention).map((r) => r.view.tone)).toEqual(['err', 'off', 'none', 'ok'])
+  })
   it('orders fault, warning, offline, then healthy; stable within a tone', () => {
     const rows = [
       { id: 'a', view: { tone: 'ok' } }, { id: 'b', view: { tone: 'off' } },
