@@ -93,7 +93,9 @@ export default function MaintenancePage() {
       const done = { unit, ok: true, text: 'Record added.' }
       setMsg(done)
       setTimeout(() => setMsg(m => (m === done ? null : m)), 3000)
-      resetDraft()   // logged once, even if the form moved to another unit
+      // Logged once, even if the form moved to another unit. The technician
+      // stays, for the next record.
+      setFType('inspection'); setFNotes('')
       if (shownUnit.current === unit) {
         setFormUnit(null)
         setSaved(n => n + 1)
@@ -159,7 +161,7 @@ export default function MaintenancePage() {
                 {submitting ? <IconLoader2 size={16} className="spin" aria-hidden="true" /> : <IconPlus size={16} aria-hidden="true" />}
                 Save record
               </button>
-              <button type="button" className="btn" onClick={() => { setFormUnit(null); resetDraft() }}>Cancel</button>
+              <button type="button" className="btn" disabled={submitting} onClick={() => { setFormUnit(null); resetDraft() }}>Cancel</button>
             </div>
           </form>
         </section>

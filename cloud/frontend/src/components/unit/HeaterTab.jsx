@@ -40,6 +40,10 @@ export default function HeaterTab({ tele, unit, isDemo }) {
     }
   }, [pending, baseSeq, seq])
 
+  // A dialog is about the heater as reported: without one it is dropped.
+  const reported = !!tele?.heater_present
+  useEffect(() => { if (!reported) setConfirm(null) }, [reported])
+
   if (!tele || (tele.link && tele.ts == null)) return <NoTelemetry pending={tele === undefined} />
   if (!tele.heater_present) return <div className="notice">No heater detected on this unit.</div>
 
@@ -61,7 +65,7 @@ export default function HeaterTab({ tele, unit, isDemo }) {
   const run = () => {
     command.mutate({ unit: confirm.unit, body: confirm.cmd }, {
       onSuccess: () => { setBaseSeq(seq); setPending(true); setApplied(false) },
-      onSettled: () => setConfirm(null),
+      onSettled: () => setConfirm((c) => (c === confirm ? null : c)),
     })
   }
 

@@ -64,7 +64,7 @@ export default function FleetMapPage() {
   const openForm = useRef(null)
   openForm.current = editing?.id ?? null
   const [removing, setRemoving] = useState(null) // { unit, body } as when it opened
-  const [syncWarn, setSyncWarn] = useState(null) // { unit, text }: location saved but not delivered to the unit
+  const [notice, setNotice] = useState(null) // { unit, tone, text }: a save that needs attention outside its form
 
   const locByUnit = Object.fromEntries((locations || []).map((l) => [l.unit, l]))
   const rows = list.map((u) => ({
@@ -108,12 +108,15 @@ export default function FleetMapPage() {
     const { id, unit } = editing
     setLoc.mutate({ unit, ...v.value }, {
       onSuccess: (res) => {
-        setSyncWarn((w) => (res?.unit_synced === false
-          ? { unit, text: `${unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.` }
-          : w?.unit === unit ? null : w))
+        setNotice((n) => (res?.unit_synced === false
+          ? { unit, tone: 'warn', text: `${unit}'s location is saved, but it couldn't be sent to the unit yet — it needs to be online and on firmware 1.2.61 or newer. Save it again after that.` }
+          : n?.unit === unit ? null : n))
         if (openForm.current === id) { focusUnit(unit); setEditing(null) }
       },
-      onError: (e) => setEditing((cur) => (cur?.id === id ? { ...cur, apiError: e.message } : cur)),
+      onError: (e) => {
+        if (openForm.current === id) setEditing((cur) => cur && { ...cur, apiError: e.message })
+        else setNotice({ unit, tone: 'err', text: `Couldn't save ${unit}'s location: ${e.message}` })
+      },
     })
   }
 
@@ -127,10 +130,10 @@ export default function FleetMapPage() {
 
   return (
     <>
-      {syncWarn && (
-        <div className="notice" role="status" style={{ color: 'var(--warn)' }}>
-          {syncWarn.text}
-          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setSyncWarn(null)}>Dismiss</button>
+      {notice && (
+        <div className="notice" role="status" style={{ color: `var(--${notice.tone})` }}>
+          {notice.text}
+          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setNotice(null)}>Dismiss</button>
         </div>
       )}
 

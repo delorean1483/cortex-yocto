@@ -450,3 +450,64 @@ describe('Maintenance: records that fail to load', () => {
     expect(screen.getByText('No maintenance logged for A yet')).toBeTruthy()
   })
 })
+
+describe('Maintenance: the form around a save', () => {
+  const add = () => fireEvent.click(screen.getByRole('button', { name: /Add record/ }))
+  const fields = () => [screen.getByRole('combobox', { name: 'Type' }), screen.getByLabelText(/Technician/), screen.getByLabelText('Notes')]
+  const cancel = () => screen.getByRole('button', { name: 'Cancel' })
+  const save = async (answer) => {
+    h.selected = 'B'
+    h.api.addMaintenance.mockReturnValue(answer)
+    await open(MaintenancePage)
+    add()
+    fields().forEach((f, i) => fireEvent.change(f, { target: { value: ['repair', 'R. Holt', 'belt'][i] } }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save record' }))
+  }
+
+  it('Cancel waits for the save, and works again after a failure', async () => {
+    let fail
+    await save(new Promise((_r, reject) => { fail = reject }))
+    expect(cancel().disabled).toBe(true)
+    fail(new Error('boom'))
+    await settle()
+    expect(cancel().disabled).toBe(false)
+    expect(fields().map((f) => f.value)).toEqual(['repair', 'R. Holt', 'belt'])
+  })
+
+  it('a saved record leaves its technician for the next one', async () => {
+    await save(new Promise((resolve) => { setTimeout(resolve, 1) }))
+    await settle()
+    add()
+    expect(fields().map((f) => f.value)).toEqual(['inspection', 'R. Holt', ''])
+  })
+})
+
+// The dialog ends with its request, so the page can be used again.
+describe('a refused request ends its confirmation', () => {
+  beforeEach(() => {
+    h.api.getLatest.mockImplementation(async () => ({ link: null, latest: {
+      ts: Date.now(), error_n: 0, mode: 'off', heater_present: true, heater_state: 'off',
+      apu_fw_version: 10104, apu_bundled_fw_version: 10105,
+    } }))
+    h.api.getReleases.mockResolvedValue({ releases: ['1.2.84'], latest: '1.2.84' })
+    h.api.getShadow.mockResolvedValue({ reported: { poll_interval_s: 10, firmware_version: '1.2.84' } })
+    for (const call of ['sendCommand', 'setConfig', 'clearLocation']) h.api[call] = vi.fn(() => refuse(500, 'boom'))
+  })
+  it.each([
+    ['remote', UnitDetailPage, '/units/A?tab=remote', 'Start climate', 'sendCommand'],
+    ['overview heater', UnitDetailPage, '/units/A', 'Turn heater on', 'sendCommand'],
+    ['heater', UnitDetailPage, '/units/A?tab=heater', 'Turn on', 'sendCommand'],
+    ['OTA push', UnitDetailPage, '/units/A?tab=firmware', 'Push OTA update', 'sendCommand'],
+    ['APU flash', UnitDetailPage, '/units/A?tab=firmware', 'Flash APU firmware', 'sendCommand'],
+    ['reboot', SystemConfigPage, '/', 'Reboot unit', 'setConfig'],
+    ['map removal', FleetMapPage, '/', 'Remove location for A', 'clearLocation'],
+  ])('%s', async (_name, Page, entry, action, call) => {
+    await open(Page, entry)
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button').at(-1))
+    await settle()
+    expect(h.api[call]).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: action }).disabled).toBe(false)
+  })
+})

@@ -1,9 +1,10 @@
 // In-app confirmation modal for write actions (no browser confirm()/alert()).
 // `confirmDisabled` is true, or the reason as text, which is then shown.
+// While `pending`, only the end of the request closes it.
 export default function ConfirmDialog({ open, title, body, confirmLabel = 'Confirm', danger, onConfirm, onCancel, pending, confirmDisabled }) {
   if (!open) return null
   return (
-    <div onClick={onCancel} style={{
+    <div onClick={pending ? undefined : onCancel} style={{
       position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50,
     }}>

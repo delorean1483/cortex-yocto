@@ -248,7 +248,8 @@ describe('FleetMapPage', () => {
       const { onError } = saveThenOpen(next)
       act(() => onError(new Error('late failure')))
       expect(screen.getByRole('heading', { name: `Place ${next}` })).toBeTruthy()
-      expect(screen.queryByText('late failure')).toBeNull()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByRole('status').textContent).toMatch(/^Couldn't save T-1's location: late failure/)
     })
 
     it.each(['T-2', 'T-1'])('a save does not close the form opened since (%s), or move the map', (next) => {
@@ -272,6 +273,7 @@ describe('FleetMapPage', () => {
       fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '2' } })
       fireEvent.click(screen.getByRole('button', { name: 'Save location' }))
       expect(screen.getByRole('alert').textContent).toBe('refused')
+      expect(screen.queryByRole('status')).toBeNull()
     })
 
     it("a removal does not close another unit's confirmation", () => {
