@@ -5,7 +5,7 @@ const SAVE_FAILED = "Couldn't save. Try again."
 const LOAD_FAILED = "Couldn't load. Retry"
 
 // The signed-in person's own email-alerts preference: low battery and APU fault
-// emails for every unit. Shows the stored value (not the click) until a save
+// emails for the units they can see. Shows the stored value (not the click) until a save
 // succeeds, so a failed save never looks like it worked. Until the stored value
 // has loaded the switch is dead: a click then would save a guess.
 export default function AlertsSwitch({ compact, email }) {

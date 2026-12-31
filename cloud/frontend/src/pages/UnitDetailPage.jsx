@@ -2,7 +2,7 @@ import { Suspense, useState, useEffect } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useUnits, useUnitLatest } from '../data/hooks.js'
-import { unitView, fleetLabel, isUnitNotFound } from '../api/contract.js'
+import { unitView, fleetLabel, isDemoUnit, isUnitNotFound } from '../api/contract.js'
 import EmptyState from '../components/EmptyState.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
 import OverviewTab from '../components/unit/OverviewTab.jsx'
@@ -44,7 +44,7 @@ function UnitDetail({ id }) {
   }
   const { data: tele, error } = useUnitLatest(id)
   const { data: units } = useUnits()
-  const isDemo = (id || '').startsWith('APU-DEMO-')
+  const isDemo = isDemoUnit(id)
   const [now, setNow] = useState(() => Date.now())
   // "Reported 6s ago" and the offline cut-over need a moving clock.
   useEffect(() => {
