@@ -63,7 +63,7 @@ variable "alert_domain" {
 }
 
 variable "alert_from" {
-  description = "Sender for per-person alert emails, e.g. \"EcoFleet Alerts <alerts@goecofleet.com>\". Empty keeps alerts on the SNS topic (alert_email)."
+  description = "Sender for per-person alert emails and Cognito account emails, e.g. \"EcoFleet Alerts <alerts@goecofleet.com>\". Empty keeps alerts on the SNS topic (alert_email) and account emails on Cognito's built-in sender."
   type        = string
   default     = ""
 }

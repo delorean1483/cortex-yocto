@@ -94,6 +94,10 @@ with a Cognito user.
   OTA prompt a confirm and write the device shadow; as end-user they're
   disabled. Demo units reject writes.
 - **Reports** shows fleet totals (runtime, est. fuel saved, MTBF, faults).
+- **Keep-awake call**, a day or so after the first apply that adds it: in the
+  CloudWatch console, under **Metrics > AWS/Events**, by rule name, the rule
+  `ecofleet-prod-api-keep-awake` has `Invocations` of about one a day and no
+  `FailedInvocations` (that metric only appears after a failure).
 
 ---
 
@@ -139,8 +143,11 @@ terraform plan -out=tfplan
 ```
 
 Read the plan. Expect only: the new `fleets` and `units` tables, IAM, Lambda env vars, API
-routes, point-in-time recovery and deletion protection on existing tables, and
-in-place changes to the Cognito user pool and client.
+routes, point-in-time recovery and deletion protection on existing tables, the
+daily keep-awake call (an EventBridge rule, its target and a Lambda permission),
+and in-place changes to the Cognito user pool and client. If `alert_from` is set,
+the pool change includes `email_configuration`: do the checks in
+[section 5](#5-account-emails-through-ses) before applying.
 
 > **Stop if the plan replaces or destroys anything, or changes anything not
 > listed above**, above all the InfluxDB server, a table, the user pool or the
@@ -152,6 +159,10 @@ Only when the plan is as expected, apply it:
 terraform apply tfplan &&
 cd ../..
 ```
+
+If the plan changed `email_configuration`, do the after-apply checks in
+[section 5](#5-account-emails-through-ses) now. A day or so later, check the
+keep-awake call (section 3).
 
 **Step 3. Lambdas.** Note each `CodeSha256`, deploy all three, and check that
 each one changed.
@@ -316,6 +327,62 @@ while read -r email; do
   aws cognito-idp admin-enable-user --user-pool-id "$POOL_ID" --username "$email"
 done < ~/non-admins.txt
 ```
+
+---
+
+## 5. Account emails through SES
+
+When `alert_from` is set in `terraform.tfvars`, the next `terraform apply` also
+moves Cognito's emails (password reset codes) to SES, from that address.
+
+**Before that apply**, check that SES can send to anyone. Both must print `true`;
+use your `alert_domain` if you changed it:
+
+```bash
+export AWS_PROFILE=ecofleet AWS_REGION=us-east-1
+aws sesv2 get-account --query ProductionAccessEnabled --output json
+aws sesv2 get-email-identity --email-identity goecofleet.com \
+  --query VerifiedForSendingStatus --output json
+```
+
+> If the first is `false`, the account is in the SES sandbox: it only sends to
+> verified addresses, at most 200 emails a day, so people would get no reset
+> codes. Request production access and wait for it before applying.
+
+If the second is `false`, the domain isn't verified. Publish the CNAME records
+that `terraform output ses_dkim_records` lists (run it in `cloud/terraform`) in
+the domain's DNS, then check again.
+
+To carry on without waiting for either, set `alert_from` to empty, plan again and
+apply that, and skip the rest of this section. Account emails then come from
+Cognito's built-in sender. Alerts go to the SNS topic, so only `alert_email` gets
+them: people who turned on **Email alerts** get none until `alert_from` is set.
+
+The plan must show the user pool as **updated in place**. The first time, Cognito
+creates a service-linked role to send with, so whoever applies needs
+`iam:CreateServiceLinkedRole`.
+
+**After the apply**, this must show `DEVELOPER` and your sender:
+
+```bash
+POOL_ID=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='ecofleet-prod-user-pool'].Id" --output text) &&
+aws cognito-idp describe-user-pool --user-pool-id "$POOL_ID" \
+  --query UserPool.EmailConfiguration
+```
+
+Then use **Forgot password?** on the sign-in page with your own account and check
+that the code arrives.
+
+**To go back**, set `alert_from` to empty, then plan and apply. The plan must show
+the user pool updated in place, with `email_sending_account` going from
+`DEVELOPER` to `COGNITO_DEFAULT`. The same apply returns alerts to the SNS topic.
+Then run the `describe-user-pool` check again: it must show `COGNITO_DEFAULT`.
+
+Only if it still shows `DEVELOPER`, change it by hand: open the pool in the
+Cognito console, go to **Authentication methods**, edit **Email configuration** and
+choose **Send email with Amazon Cognito**. Don't use
+`aws cognito-idp update-user-pool` for this: it resets every setting you leave out.
 
 ---
 
